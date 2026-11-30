@@ -28,10 +28,9 @@ except Exception:
     pass
 
 # Версия приложения
-APP_VERSION: str = "1.4.0"
+APP_VERSION: str = "1.4.1"
 
-# Каналы удаленных обновлений
-UPDATE_MANIFEST_URL: str = "https://storage.yandexcloud.net/watermetrics-releases/version.json"
+# Канал удаленных обновлений — только GitHub Releases
 DEFAULT_GITHUB_REPO: str = "nazu228/WaterMetrics"
 GITHUB_API_BASE: str = "https://api.github.com/repos"
 

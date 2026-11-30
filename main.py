@@ -72,11 +72,11 @@ class DynamicPatchImporter(importlib.abc.MetaPathFinder):
 def setup_modular_version_path():
     """Активирует динамический загрузчик патчей для .py модулей."""
     # Получаем версию из реестра/QSettings
-    active_ver = "1.4.0"
+    active_ver = "1.4.1"
     try:
         from PySide6.QtCore import QSettings
         settings = QSettings("WaterMetrics", "VersionControl")
-        active_ver = settings.value("ActiveVersion", "1.4.0", type=str).lstrip("vV")
+        active_ver = settings.value("ActiveVersion", "1.4.1", type=str).lstrip("vV")
     except Exception:
         pass
 

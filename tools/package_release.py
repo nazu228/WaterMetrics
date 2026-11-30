@@ -41,7 +41,7 @@ if os.path.exists(env_path):
     except Exception:
         pass
 
-from config import APP_VERSION, UPDATE_MANIFEST_URL
+from config import APP_VERSION
 
 
 def calculate_sha256(filepath: str) -> str:

@@ -1,13 +1,12 @@
 """
 services/updater_service.py — Модуль удаленных обновлений WaterMetrics.
 Обеспечивает:
-1. Высокоскоростной опрос манифеста релизов в Яндекс Облаке S3 (без лимитов GitHub API).
-2. Резервную проверку релизов через GitHub Releases API при сбоях сети (Fallback).
-3. Нативный C++ стек сетевых запросов Qt (QNetworkAccessManager) с системными Windows Schannel SSL
+1. Проверку релизов через GitHub Releases API (единственный канал обновлений).
+2. Нативный C++ стек сетевых запросов Qt (QNetworkAccessManager) с системными Windows Schannel SSL
    (полностью исключает ошибку '[Errno 2] No such file or directory: base_library.zip' в PyInstaller).
-4. Криптографическую валидацию целостности архивов по хэшу SHA-256.
-5. Генерацию аппаратного ID (HWID) для лицензирования.
-6. Безопасную замену исполняемых файлов на Windows и накат патчей.
+3. Криптографическую валидацию целостности архивов по хэшу SHA-256.
+4. Генерацию аппаратного ID (HWID) для лицензирования.
+5. Безопасную замену исполняемых файлов на Windows и накат патчей.
 """
 
 import os
@@ -24,7 +23,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import QThread, Signal, QObject, QSettings, QUrl, QEventLoop, QTimer
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 
-from config import APP_VERSION, UPDATE_MANIFEST_URL, DEFAULT_GITHUB_REPO, GITHUB_API_BASE, DATA_DIR
+from config import APP_VERSION, DEFAULT_GITHUB_REPO, GITHUB_API_BASE, DATA_DIR
 
 
 def parse_version(version_str: str) -> Tuple[int, ...]:
@@ -587,7 +586,7 @@ class GitHubReleaseInfo:
     asset_size: int = 0
     is_patch: bool = False
     sha256: Optional[str] = None
-    source: str = "yandex_s3"
+    source: str = "github"
 
 
 ReleaseInfo = GitHubReleaseInfo
@@ -595,9 +594,7 @@ ReleaseInfo = GitHubReleaseInfo
 
 class GitHubUpdateChecker(QThread):
     """
-    Асинхронный воркер проверки обновлений.
-    1. Приоритетно опрашивает манифест в Яндекс Облаке S3 (РФ).
-    2. При отсутствии связи выполняет Fallback на GitHub Releases API.
+    Асинхронный воркер проверки обновлений через GitHub Releases API.
     """
     update_available = Signal(object)      # GitHubReleaseInfo
     already_latest = Signal(str)          # current_version
@@ -605,13 +602,11 @@ class GitHubUpdateChecker(QThread):
 
     def __init__(
         self,
-        manifest_url: str = UPDATE_MANIFEST_URL,
         repo: str = DEFAULT_GITHUB_REPO,
         current_ver: str = APP_VERSION,
         parent: Optional[QObject] = None
     ):
         super().__init__(parent)
-        self.manifest_url = manifest_url.strip() if manifest_url else UPDATE_MANIFEST_URL
         self.repo = repo.strip() if repo else DEFAULT_GITHUB_REPO
         self.current_ver = current_ver
         self._is_cancelled = False
@@ -621,54 +616,12 @@ class GitHubUpdateChecker(QThread):
 
     def run(self):
         try:
-            # ─── 1. КАНАЛ ЯНДЕКС ОБЛАКО S3 (ОСНОВНОЙ) ───
-            s3_data, s3_err = None, None
-            if self.manifest_url:
-                s3_data, s3_err = fetch_json_via_qt(self.manifest_url, timeout_ms=6000)
-
-            if self._is_cancelled:
-                return
-
-            if s3_data and isinstance(s3_data, dict) and "version" in s3_data:
-                remote_v = str(s3_data.get("version", "")).strip()
-                tag = f"v{remote_v}" if not remote_v.startswith("v") else remote_v
-                r_name = s3_data.get("release_name", f"WaterMetrics {tag}")
-                notes = s3_data.get("release_notes", s3_data.get("body", "Плановое обновление WaterMetrics."))
-                pub_at = s3_data.get("published_at", "")
-                dl_url = s3_data.get("download_url", "")
-                h_url = s3_data.get("html_url", f"https://github.com/{self.repo}/releases")
-                sha = s3_data.get("sha256", "")
-                a_name = s3_data.get("asset_name", os.path.basename(dl_url) if dl_url else f"WaterMetrics_{tag}.zip")
-                a_size = int(s3_data.get("size", 0))
-                is_patch = bool(s3_data.get("is_patch", dl_url.lower().endswith(".zip")))
-
-                release_info = GitHubReleaseInfo(
-                    tag_name=tag,
-                    version=remote_v.lstrip("vV"),
-                    name=r_name,
-                    body=notes,
-                    published_at=pub_at,
-                    html_url=h_url,
-                    asset_name=a_name,
-                    asset_download_url=dl_url,
-                    asset_size=a_size,
-                    is_patch=is_patch,
-                    sha256=sha,
-                    source="yandex_s3"
-                )
-
-                if is_newer_version(self.current_ver, remote_v):
-                    self.update_available.emit(release_info)
-                else:
-                    self.already_latest.emit(self.current_ver)
-                return
-
-            # ─── 2. РЕЗЕРВНЫЙ КАНАЛ GITHUB RELEASES API (FALLBACK) ───
+            # ─── GITHUB RELEASES API (ЕДИНСТВЕННЫЙ КАНАЛ) ───
             if self._is_cancelled:
                 return
 
             if not self.repo or "/" not in self.repo:
-                self.check_failed.emit(f"Не удалось подключиться к серверу обновлений (S3: {s3_err})")
+                self.check_failed.emit("Не настроен репозиторий GitHub для проверки обновлений")
                 return
 
             gh_url = f"{GITHUB_API_BASE}/{self.repo}/releases/latest"
@@ -767,8 +720,8 @@ class GitHubUpdateChecker(QThread):
                     self.already_latest.emit(self.current_ver)
                 return
 
-            # Оба канала недоступны
-            err_msg = s3_err or gh_err or "Не удалось связаться с серверами обновлений"
+            # GitHub недоступен
+            err_msg = gh_err or "Не удалось связаться с GitHub Releases"
             self.check_failed.emit(f"Не удалось подключиться к серверу обновлений: {err_msg}")
 
         except Exception as e:
