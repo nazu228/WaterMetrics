@@ -272,13 +272,19 @@ class CustomTitleBar(QFrame):
         self.lbl_title.setMinimumWidth(240)
         layout.addWidget(self.lbl_title)
 
-        self.btn_palette = QPushButton("[ Ctrl+K ]", objectName="TitlePaletteBtn")
+        self.btn_palette = QPushButton("Палитра", objectName="TitlePaletteBtn")
+        self.btn_palette.setIcon(get_svg_icon("search", color="#00F2FE"))
+        self.btn_palette.setIconSize(QSize(14, 14))
+        self.btn_palette.setFixedHeight(24)
         self.btn_palette.setToolTip("Палитра быстрых команд (Ctrl+K / Ctrl+P)")
         self.btn_palette.setCursor(Qt.PointingHandCursor)
         self.btn_palette.clicked.connect(self._on_palette_clicked)
         layout.addWidget(self.btn_palette)
 
-        self.btn_companion = QPushButton("[ ◨ Набивка ]", objectName="TitlePaletteBtn")
+        self.btn_companion = QPushButton("Набивка", objectName="TitlePaletteBtn")
+        self.btn_companion.setIcon(get_svg_icon("side_dock", color="#00F2FE"))
+        self.btn_companion.setIconSize(QSize(14, 14))
+        self.btn_companion.setFixedHeight(24)
         self.btn_companion.setToolTip("Режим набивки (Ghost Side-Dock) [F11 / Ctrl+D]")
         self.btn_companion.setCursor(Qt.PointingHandCursor)
         self.btn_companion.clicked.connect(self._on_companion_clicked)
@@ -303,6 +309,19 @@ class CustomTitleBar(QFrame):
         self.btn_min.clicked.connect(self._on_min)
         self.btn_max.clicked.connect(self._on_max)
         self.btn_close.clicked.connect(self._on_close)
+
+        ThemeManager.on_theme_changed.append(self.update_theme_assets)
+        self.update_theme_assets()
+
+    def update_theme_assets(self, theme_name: str = None):
+        t_name = theme_name or ThemeManager.get_current_theme_name()
+        accent = ThemeManager.get_current_accent_color(t_name)
+        is_light = t_name in ("Pearl Light", "Как дома")
+        col = "#FFFFFF" if t_name == "Как дома" else ("#028090" if is_light else accent)
+        if hasattr(self, 'btn_palette'):
+            self.btn_palette.setIcon(get_svg_icon("search", color=col))
+        if hasattr(self, 'btn_companion'):
+            self.btn_companion.setIcon(get_svg_icon("side_dock", color=col))
 
     def _on_palette_clicked(self):
         win = self.window()
@@ -576,14 +595,24 @@ class MainWindow(QMainWindow):
 
     def open_replacement_dialog(self, parent_widget=None):
         tpl_path = self.page_main.drop_tpl.file_path
+        arc_path = self.page_main.drop_arc.file_path
         if not tpl_path and hasattr(self, 'companion_manager'):
             tpl_path = self.companion_manager.win_files.tpl_path
+        if not arc_path and hasattr(self, 'companion_manager'):
+            arc_path = self.companion_manager.win_files.arc_path
 
         target_parent = parent_widget or (self if self.isVisible() else getattr(self.companion_manager, 'win_files', self))
 
         if not tpl_path or not os.path.exists(tpl_path):
             ToastNotification.show_toast(target_parent, "Сначала выберите файл шаблона!", "ERROR")
             return
+
+        # Если список замен пуст, пытаемся автоматически обнаружить замены между шаблоном и Аркусом
+        if not self.closed_meters and arc_path and os.path.exists(arc_path):
+            det_closed, det_new = self.excel_manager.detect_replacements(tpl_path, arc_path)
+            if det_closed:
+                self.closed_meters = det_closed
+                self.new_meters = det_new
 
         apts_data = self.excel_manager.extract_apartments_and_meters(tpl_path)
         dlg = MeterReplacementDialog(target_parent, apts_data, self.closed_meters, self.new_meters)
@@ -701,6 +730,19 @@ class MainWindow(QMainWindow):
             self._cancel_or_abort_calculation("Ошибка в числовых параметрах ввода")
             ToastNotification.show_toast(self, "Ошибка в числовых параметрах ввода!", "ERROR")
             return
+
+        # Автоматическое определение замен счетчиков между Шаблоном и Аркусом (Вариант Б)
+        if not self.closed_meters and not self.new_meters and tpl and arc and os.path.exists(tpl) and os.path.exists(arc):
+            det_closed, det_new = self.excel_manager.detect_replacements(tpl, arc)
+            if det_closed:
+                self.closed_meters = det_closed
+                self.new_meters = det_new
+                if hasattr(self, 'page_logs'):
+                    self.page_logs.append_log(f"Автоматически зафиксировано замен ИПУ: {len(det_closed)} шт.", "SUCCESS")
+                if hasattr(self, 'page_main') and hasattr(self.page_main, '_update_kpi_metrics'):
+                    self.page_main._update_kpi_metrics()
+                if hasattr(self, 'companion_manager'):
+                    self.companion_manager.update_replacements_badge()
 
         config = CalculationConfig(
             target_cold=target_cold_val,

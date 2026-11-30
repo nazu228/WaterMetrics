@@ -59,14 +59,12 @@ class LogsPage(QWidget):
 
         btn_export_log = QPushButton("Экспорт в файл", objectName="SecondaryButton")
         btn_export_log.setIcon(get_svg_icon("save"))
-        btn_export_log.setMinimumHeight(34)
-        btn_export_log.setStyleSheet("font-size: 13px; font-weight: 600;")
+        btn_export_log.setFixedHeight(34)
         btn_export_log.clicked.connect(self._export_logs)
 
         btn_clear_log = QPushButton("Очистить", objectName="SecondaryButton")
         btn_clear_log.setIcon(get_svg_icon("trash"))
-        btn_clear_log.setMinimumHeight(34)
-        btn_clear_log.setStyleSheet("font-size: 13px; font-weight: 600;")
+        btn_clear_log.setFixedHeight(34)
         btn_clear_log.clicked.connect(self._clear_logs)
 
         filter_layout.addWidget(self.search_edit, 1)

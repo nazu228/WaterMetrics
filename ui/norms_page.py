@@ -75,14 +75,12 @@ class NormsPage(QWidget):
 
         btn_save = QPushButton("  Сохранить", objectName="PrimaryButton")
         btn_save.setIcon(get_svg_icon("save", color="#020617"))
-        btn_save.setMinimumHeight(38)
-        btn_save.setStyleSheet("font-size: 13.5px; font-weight: 800;")
+        btn_save.setFixedHeight(36)
         btn_save.clicked.connect(self._save_norms)
         btn_row.addWidget(btn_save, 2)
 
         btn_reset = QPushButton("Сброс", objectName="SecondaryButton")
-        btn_reset.setMinimumHeight(38)
-        btn_reset.setStyleSheet("font-size: 13px; font-weight: 600;")
+        btn_reset.setFixedHeight(36)
         btn_reset.setToolTip("Сбросить к заводским нормативам (ХВС: 4.04, ГВС: 2.65)")
         btn_reset.clicked.connect(self._reset_norms)
         btn_row.addWidget(btn_reset, 1)

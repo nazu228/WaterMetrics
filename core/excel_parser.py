@@ -79,6 +79,87 @@ class ExcelManager:
             dst_cell.number_format = copy(src_cell.number_format)
             dst_cell.alignment = copy(src_cell.alignment)
 
+    @classmethod
+    def detect_company_from_path(cls, *paths):
+        """
+        Определяет наименование управляющей компании/организации ('Южный город', 'Южный дом' и т.д.)
+        на основе анализа структуры папок и путей файлов.
+        """
+        for p in paths:
+            if not p or not isinstance(p, str):
+                continue
+
+            norm_p = p.replace('\\', '/').strip()
+            p_lower = norm_p.lower()
+
+            # 1. Прямая проверка ключевых названий организаций в пути
+            if 'южный город' in p_lower or 'южный_город' in p_lower:
+                return "Южный город"
+            if 'южный дом' in p_lower or 'южный_дом' in p_lower:
+                return "Южный дом"
+
+            # 2. Проверка по иерархии папок (папка над месяцем)
+            parts = [seg.strip() for seg in norm_p.split('/') if seg.strip()]
+            for i in range(len(parts) - 1, -1, -1):
+                seg = parts[i]
+                if seg.endswith('.xlsx') or seg.endswith('.xls'):
+                    continue
+                if seg.upper() in ('ГОТОВО', 'DONE', 'READY'):
+                    continue
+                # Если папка содержит название месяца или формат ММ.ГГГГ
+                if any(m in seg.lower() for m in ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']) or re.search(r'\d{2}\.\d{4}', seg):
+                    if i > 0:
+                        parent_folder = parts[i - 1]
+                        parent_lower = parent_folder.lower()
+                        if 'дом' in parent_lower and 'южн' in parent_lower:
+                            return "Южный дом"
+                        if 'город' in parent_lower and 'южн' in parent_lower:
+                            return "Южный город"
+                        if parent_folder.upper() in ('ЮД', 'Ю.Д.'):
+                            return "Южный дом"
+                        if parent_folder.upper() in ('ЮГ', 'Ю.Г.'):
+                            return "Южный город"
+                        if parent_folder and not any(k in parent_lower for k in ['бухгалтер', 'вода для ктс', 'обмен', 'users', 'desktop', 'temp', 'c:', 'd:', 'e:']):
+                            return parent_folder
+                    break
+        return None
+
+    @classmethod
+    def build_signature_text(cls, template_sig_text=None, *paths):
+        """
+        Формирует корректный текст подписи директора с гарантированным соответствием
+        организации ('Южный город' / 'Южный дом') пути файла.
+        """
+        company = cls.detect_company_from_path(*paths)
+        default_company = company or "Южный город"
+        default_sig = f'Директор ООО "{default_company}"  Бочарова В.М.               ____________________'
+
+        if not template_sig_text or not str(template_sig_text).strip():
+            return default_sig
+
+        sig = str(template_sig_text).strip()
+        if 'директор' not in sig.lower():
+            return default_sig
+
+        if company == "Южный город":
+            # Если в подписи ошибочно стояло 'Южный дом' -> заменяем на 'Южный город'
+            sig = re.sub(r'Южн\w*\s+дом\w*', 'Южный город', sig, flags=re.IGNORECASE)
+            sig = re.sub(r'\bЮД\b', 'Южный город', sig)
+            if 'южный город' not in sig.lower() and 'южный' not in sig.lower():
+                sig = re.sub(r'(ООО|УК)\s*["\'«][^"\'»]+["\'»]', r'\1 "Южный город"', sig, flags=re.IGNORECASE)
+        elif company == "Южный дом":
+            # Если в подписи ошибочно стояло 'Южный город' -> заменяем на 'Южный дом'
+            sig = re.sub(r'Южн\w*\s+город\w*', 'Южный дом', sig, flags=re.IGNORECASE)
+            sig = re.sub(r'\bЮГ\b', 'Южный дом', sig)
+            if 'южный дом' not in sig.lower() and 'южный' not in sig.lower():
+                sig = re.sub(r'(ООО|УК)\s*["\'«][^"\'»]+["\'»]', r'\1 "Южный дом"', sig, flags=re.IGNORECASE)
+        elif company:
+            sig = re.sub(r'Южн\w*\s+(?:город|дом)\w*', company, sig, flags=re.IGNORECASE)
+            if company.lower() not in sig.lower():
+                sig = re.sub(r'(ООО|УК)\s*["\'«][^"\'»]+["\'»]', f'\\1 "{company}"', sig, flags=re.IGNORECASE)
+
+        return sig
+
     @staticmethod
     def extract_house_name(wb_or_path):
         """
@@ -358,11 +439,18 @@ class ExcelManager:
                 m_list = []
                 for m in meters:
                     # Сдвиг месяцев: Новые_Предыдущие_Показания = Старые_Текущие_Показания
-                    curr_cell = ws.cell(row=r, column=m['cols']['curr']).value
-                    prev_cell = ws.cell(row=r, column=m['cols']['prev']).value
+                    curr_cell_obj = ws.cell(row=r, column=m['cols']['curr'])
+                    prev_cell_obj = ws.cell(row=r, column=m['cols']['prev'])
+                    cons_cell_obj = ws.cell(row=r, column=m['cols']['cons'])
+                    curr_cell = curr_cell_obj.value
+                    prev_cell = prev_cell_obj.value
                     val_to_use = curr_cell if (curr_cell is not None and str(curr_cell).strip() != '') else prev_cell
                     val = ExcelManager.parse_float_safe(val_to_use)
-                    m_list.append({'type': m['type'], 'num': m['num'], 'prev': val})
+                    is_tpl_striked = any(
+                        bool(c_obj and c_obj.font and c_obj.font.strike)
+                        for c_obj in (curr_cell_obj, prev_cell_obj, cons_cell_obj)
+                    )
+                    m_list.append({'type': m['type'], 'num': m['num'], 'prev': val, 'striked': is_tpl_striked})
                 result[norm_name] = m_list
 
             if logger:
@@ -372,6 +460,167 @@ class ExcelManager:
             if logger:
                 logger(f"ExcelManager.extract_apartments_and_meters Ошибка: {e}", "ERROR")
             return {}
+
+    @classmethod
+    def extract_closed_meters_from_template(cls, template_path: str) -> list:
+        """
+        Извлекает записи из блока 'Закрытые ИПУ / Закрытые счетчики' шаблона прошлого месяца.
+        """
+        from models import ClosedMeterRecord
+        closed_records = []
+        if not template_path or not os.path.exists(template_path):
+            return closed_records
+        try:
+            wb = openpyxl.load_workbook(template_path, data_only=True)
+            ws = wb.active
+            detail_row = next((cell.row for row in ws.iter_rows(min_row=1, max_row=20, max_col=50)
+                               for cell in row if cell.value and any(kw in str(cell.value).lower() for kw in ['предыдущее', 'текущее', 'расход'])), None)
+            if not detail_row:
+                return closed_records
+            col_entries = [(col, 'prev') if 'предыдущее' in str(ws.cell(row=detail_row, column=col).value or '').lower() else
+                           (col, 'curr') if 'текущее' in str(ws.cell(row=detail_row, column=col).value or '').lower() else
+                           (col, 'cons') for col in range(1, ws.max_column+1)
+                           if any(kw in str(ws.cell(row=detail_row, column=col).value or '').lower() for kw in ['предыдущее', 'текущее', 'расход'])]
+            mgr = cls() if isinstance(cls, type) else cls
+            meters = mgr._parse_meters(ws, detail_row, col_entries)
+            name_col = next((col for col in range(1, 6) if ws.cell(row=detail_row, column=col).value is None), 1)
+
+            in_closed = False
+            for r in range(detail_row + 1, ws.max_row + 1):
+                name = str(ws.cell(row=r, column=name_col).value or '').strip()
+                row_str = ' '.join(str(ws.cell(row=r, column=c).value or '') for c in range(1, 10)).lower()
+                if 'итого' in row_str or 'итого' in name.lower() or 'директор' in row_str:
+                    break
+                if re.search(r'(?:закрытые|замен[её]нные)\s*(?:сч[её]тчики|ипу)', name, re.IGNORECASE) or re.search(r'(?:закрытые|замен[её]нные)\s*(?:сч[её]тчики|ипу)', row_str):
+                    in_closed = True
+                    continue
+                if in_closed and name:
+                    for m in meters:
+                        curr_v = cls.parse_float_safe(ws.cell(row=r, column=m['cols']['curr']).value)
+                        prev_v = cls.parse_float_safe(ws.cell(row=r, column=m['cols']['prev']).value)
+                        val = curr_v if curr_v is not None else prev_v
+                        if val is not None:
+                            closed_records.append(ClosedMeterRecord(
+                                apartment=name,
+                                water_type=m['type'],
+                                meter_num=m['num'],
+                                final_reading=val
+                            ))
+        except Exception:
+            pass
+        return closed_records
+
+    @classmethod
+    def detect_replacements(cls, template_path: str, arcus_path: str) -> tuple:
+        """
+        Автоматическое обнаружение замен счетчиков при сопоставлении Шаблона и Аркуса.
+        Возвращает (detected_closed_meters, detected_new_meters).
+        Старый блок 'Закрытые ИПУ' из шаблона прошлого месяца полностью очищается.
+        В список попадают только счетчики, замененные в текущем расчетном месяце.
+        """
+        from models import ClosedMeterRecord, NewMeterRecord
+        closed_list = []
+        new_list = []
+        if not template_path or not arcus_path or not os.path.exists(template_path) or not os.path.exists(arcus_path):
+            return closed_list, new_list
+
+        try:
+            mgr = cls() if isinstance(cls, type) else cls
+            # 1. Извлекаем данные шаблона (прошлый месяц) и статусы зачеркивания
+            tpl_data = mgr.extract_apartments_and_meters(template_path)
+            tpl_by_canon = {}
+            for t_name, m_list in tpl_data.items():
+                c_k = mgr.canonical_apartment_key(t_name)
+                if c_k:
+                    tpl_by_canon[c_k] = m_list
+
+            wb_arc = openpyxl.load_workbook(arcus_path, data_only=True)
+            ws_arc = wb_arc.active
+            arc_detail = next((cell.row for row in ws_arc.iter_rows(min_row=1, max_row=20, max_col=50)
+                               for cell in row if cell.value and any(kw in str(cell.value).lower() for kw in ['предыдущее', 'текущее', 'расход'])), None)
+            if not arc_detail:
+                return closed_list, new_list
+
+            arc_col_entries = [(col, 'prev') if 'предыдущее' in str(ws_arc.cell(row=arc_detail, column=col).value or '').lower() else
+                               (col, 'curr') if 'текущее' in str(ws_arc.cell(row=arc_detail, column=col).value or '').lower() else
+                               (col, 'cons') for col in range(1, ws_arc.max_column+1)
+                               if any(kw in str(ws_arc.cell(row=arc_detail, column=col).value or '').lower() for kw in ['предыдущее', 'текущее', 'расход'])]
+            arc_meters = mgr._parse_meters(ws_arc, arc_detail, arc_col_entries)
+            arc_name_col = next((col for col in range(1, 6) if ws_arc.cell(row=arc_detail, column=col).value is None or any(kw in str(ws_arc.cell(row=arc_detail, column=col).value or '').lower() for kw in ['квартира', 'кв', 'помещение', 'абонент'])), 1)
+
+            already_closed_keys = set()
+
+            for r in range(arc_detail + 1, ws_arc.max_row + 1):
+                raw_name = ws_arc.cell(row=r, column=arc_name_col).value
+                if not raw_name:
+                    continue
+                norm_name = mgr.normalize_name(raw_name)
+                canon_name = mgr.canonical_apartment_key(raw_name)
+                if any(ex in norm_name for ex in ['итого', 'всего', 'закрытые', 'замененные', 'директор', 'подпись', 'реестр']):
+                    continue
+
+                tpl_m_list = tpl_data.get(norm_name) or tpl_by_canon.get(canon_name, [])
+
+                for am in arc_meters:
+                    cols = am['cols']
+                    cell_prev = ws_arc.cell(row=r, column=cols['prev']) if 'prev' in cols else None
+                    cell_curr = ws_arc.cell(row=r, column=cols['curr']) if 'curr' in cols else None
+                    cell_cons = ws_arc.cell(row=r, column=cols['cons']) if 'cons' in cols else None
+
+                    arc_prev = cls.parse_float_safe(cell_prev.value if cell_prev else None)
+                    arc_curr = cls.parse_float_safe(cell_curr.value if cell_curr else None)
+                    arc_cons = cls.parse_float_safe(cell_cons.value if cell_cons else None)
+
+                    # Проверка зачеркивания ячеек счетчика в Аркусе
+                    arc_striked = any(
+                        bool(c_obj and c_obj.font and c_obj.font.strike)
+                        for c_obj in (cell_prev, cell_curr, cell_cons)
+                        if c_obj is not None
+                    )
+
+                    has_arc_reading = any(
+                        c_obj is not None and c_obj.value is not None and str(c_obj.value).strip() not in ('', '-')
+                        for c_obj in (cell_prev, cell_curr, cell_cons)
+                    )
+
+                    tm = next((m for m in tpl_m_list if m['type'] == am['type'] and m['num'] == am['num']), None)
+                    if tm and tm.get('prev') is not None:
+                        tpl_prev = tm['prev']
+                        tpl_striked = tm.get('striked', False)
+                        is_replacement = False
+
+                        # СЦЕНАРИЙ 1: Был зачеркнут в шаблоне (снят/закрыт), а в Аркусе НЕ зачеркнут и появились данные
+                        if tpl_striked and not arc_striked and has_arc_reading:
+                            is_replacement = True
+
+                        # СЦЕНАРИЙ 2: Был открыт в шаблоне (не зачеркнут) с большими показаниями (>= 40.0), а в Аркусе резкий сброс (<= 10.0)
+                        elif not tpl_striked and tpl_prev is not None and tpl_prev >= 40.0:
+                            if arc_prev is not None and arc_prev <= 10.0:
+                                if arc_curr is None or arc_curr >= arc_prev or (arc_cons is not None and arc_cons >= 0):
+                                    is_replacement = True
+                            elif arc_prev is None and arc_curr is not None and arc_curr <= 10.0:
+                                is_replacement = True
+
+                        key = (canon_name or norm_name, am['type'], am['num'])
+                        if is_replacement and key not in already_closed_keys:
+                            display_apt = str(raw_name).strip()
+                            closed_list.append(ClosedMeterRecord(
+                                apartment=display_apt,
+                                water_type=am['type'],
+                                meter_num=am['num'],
+                                final_reading=tpl_prev if tpl_prev is not None else 0.0
+                            ))
+                            new_list.append(NewMeterRecord(
+                                apartment=display_apt,
+                                water_type=am['type'],
+                                meter_num=am['num'],
+                                initial_reading=arc_prev if arc_prev is not None else 0.0
+                            ))
+                            already_closed_keys.add(key)
+        except Exception:
+            pass
+
+        return closed_list, new_list
 
     @staticmethod
     def get_template_column_widths(template_path):
@@ -416,6 +665,9 @@ class ExcelManager:
         wb = openpyxl.load_workbook(template_path, data_only=True)
         ws = wb.active
 
+        self.template_path = template_path
+        self.arcus_path = arcus_path
+
         # Сохранение текста оригинальной подписи из шаблона
         self.template_sig_text = None
         for r in range(ws.max_row, max(1, ws.max_row - 25), -1):
@@ -423,6 +675,9 @@ class ExcelManager:
             if 'директор' in val.lower():
                 self.template_sig_text = val.strip()
                 break
+
+        # Авто-коррекция подписи директора с привязкой к организации из пути шаблона
+        self.template_sig_text = self.build_signature_text(self.template_sig_text, template_path, arcus_path)
 
         detail_row = next((cell.row for row in ws.iter_rows(min_row=1, max_row=20, max_col=50)
                            for cell in row if cell.value and any(kw in str(cell.value).lower() for kw in ['предыдущее', 'текущее', 'расход'])), None)
@@ -475,6 +730,8 @@ class ExcelManager:
                 'orig_fact': {'cold': False, 'hot': False},
                 'striked': {'cold': False, 'hot': False},
                 'striked_meters': {},
+                'template_striked': {'cold': False, 'hot': False},
+                'template_striked_meters': {},
                 'is_empty': {},
                 'has_3dec': {},
                 'template_meters': set(),
@@ -493,6 +750,16 @@ class ExcelManager:
 
                 has_data = any(v is not None and str(v).strip() != '' for v in (curr_cell, prev_cell, cons_cell))
                 m_key = (m['type'], m['num'])
+
+                # Проверка зачеркивания в шаблоне
+                is_tpl_striked = any(
+                    bool(c_obj and c_obj.font and c_obj.font.strike)
+                    for c_obj in (curr_cell_obj, prev_cell_obj, cons_cell_obj)
+                )
+                if is_tpl_striked:
+                    ap['template_striked_meters'][m_key] = True
+                    ap['template_striked'][m['type']] = True
+
                 if has_data:
                     val_to_use = curr_cell if (curr_cell is not None and str(curr_cell).strip() != '') else prev_cell
                     prev_val = ExcelManager.parse_float_safe(val_to_use)
@@ -636,21 +903,39 @@ class ExcelManager:
                                 ap['prev'][key] = 0.0
 
                         # Проверка зачеркивания в Аркусе по любой из ячеек счетчика (расход, текущее, предыдущее)
-                        is_striked = False
+                        is_arc_striked = False
                         for c_obj in (cell_cons, cell_curr, cell_prev):
                             if c_obj and c_obj.font and c_obj.font.strike:
-                                is_striked = True
+                                is_arc_striked = True
                                 break
+
+                        # Двухконтурное определение зачеркивания (строго для конкретного прибора key):
+                        # 1. Если явно зачеркнут в Аркусе -> True (поверка истекла)
+                        # 2. Если в Аркусе НЕ зачеркнут и переданы данные (has_any_reading) -> False (счетчик активен)
+                        # 3. Если в Аркусе пусто / нет данных -> сохраняем статус зачеркивания из шаблона для этого прибора
+                        is_striked = False
+                        if is_arc_striked:
+                            is_striked = True
+                        elif has_any_reading and not is_arc_striked:
+                            is_striked = False
+                        else:
+                            is_striked = bool(ap.get('template_striked_meters', {}).get(key, False))
 
                         if is_striked:
                             ap['striked'][key[0]] = True
-                            if 'striked_meters' not in ap:
-                                ap['striked_meters'] = {}
-                            ap['striked_meters'][key] = True
+                        if 'striked_meters' not in ap:
+                            ap['striked_meters'] = {}
+                        ap['striked_meters'][key] = is_striked
                     else:
                         ap['consum'][key] = 0.0
                         ap['is_empty'][key] = True
                         ap['has_3dec'][key] = False
+                        is_striked = bool(ap.get('template_striked_meters', {}).get(key, False))
+                        if is_striked:
+                            ap['striked'][key[0]] = True
+                        if 'striked_meters' not in ap:
+                            ap['striked_meters'] = {}
+                        ap['striked_meters'][key] = is_striked
         else:
             # FORMAT B: Сводный формат Аркус / 1С (Колонки расхода напрямую: 'Холодная вода', 'Холодная вода (ГВС)')
             hdr_row = next((cell.row for row in ws_arc.iter_rows(min_row=1, max_row=10, max_col=30)
@@ -756,11 +1041,20 @@ class ExcelManager:
                         if ap['prev'].get(key) is None:
                             ap['prev'][key] = 0.0
 
-                    if cell.font and cell.font.strike:
+                    is_arc_striked = bool(cell.font and cell.font.strike)
+                    is_striked = False
+                    if is_arc_striked:
+                        is_striked = True
+                    elif not is_empty and not is_arc_striked:
+                        is_striked = False
+                    else:
+                        is_striked = bool(ap.get('template_striked_meters', {}).get(key, False))
+
+                    if is_striked:
                         ap['striked'][key[0]] = True
-                        if 'striked_meters' not in ap:
-                            ap['striked_meters'] = {}
-                        ap['striked_meters'][key] = True
+                    if 'striked_meters' not in ap:
+                        ap['striked_meters'] = {}
+                    ap['striked_meters'][key] = is_striked
 
         if logger:
             logger(f"ExcelManager.extract_data: Загружено квартир: {len(all_rows)}", "INFO")
@@ -782,6 +1076,44 @@ class ExcelManager:
         new_dict_canon = {(self.canonical_apartment_key(nm.apartment), nm.water_type, nm.meter_num): nm.initial_reading for nm in (new_meters or [])}
 
         start_data_r = min((ap['row'] for ap in all_rows.values()), default=6)
+
+        # Сохранение точных эталонных стилей и форматирования оригинальной строки "Итого" из шаблона (до любых изменений)
+        template_itogo_r = None
+        for r in range(start_data_r, ws.max_row + 1):
+            val_c1 = str(ws.cell(row=r, column=1).value or '').strip().lower()
+            if 'итого' in val_c1:
+                template_itogo_r = r
+                break
+
+        itogo_fonts = {}
+        itogo_borders = {}
+        itogo_fills = {}
+        itogo_num_fmts = {}
+        itogo_alignments = {}
+        itogo_row_height = ws.row_dimensions[template_itogo_r].height if (template_itogo_r and template_itogo_r in ws.row_dimensions) else 15.0
+
+        if template_itogo_r:
+            for c in range(1, total_cols + 1):
+                cell_orig = ws.cell(row=template_itogo_r, column=c)
+                if cell_orig.has_style:
+                    f = cell_orig.font
+                    if f:
+                        itogo_fonts[c] = Font(
+                            name=f.name or "Tahoma",
+                            size=f.size or 8.5,
+                            bold=bool(f.bold),
+                            italic=bool(f.italic),
+                            strike=False,
+                            color=f.color
+                        )
+                    if cell_orig.border:
+                        itogo_borders[c] = copy(cell_orig.border)
+                    if cell_orig.fill:
+                        itogo_fills[c] = copy(cell_orig.fill)
+                    if cell_orig.number_format:
+                        itogo_num_fmts[c] = cell_orig.number_format
+                    if cell_orig.alignment:
+                        itogo_alignments[c] = copy(cell_orig.alignment)
 
         # Безопасно снимаем ВСЕ объединенные диапазоны внутри и ниже диапазона строк квартир
         for rng in list(ws.merged_cells.ranges):
@@ -853,11 +1185,10 @@ class ExcelManager:
                     cell_curr.value = curr_val
                     cell_cons.value = cons
 
-                # Применение зачеркивания (строго из Аркуса)
-                is_meter_striked = (
-                    ap.get('striked_meters', {}).get(key, False) or
-                    ap.get('striked', {}).get(m['type'], False)
-                )
+                # Применение зачеркивания (Smart Strikethrough Engine строго для конкретного счетчика)
+                is_meter_striked = ap.get('striked_meters', {}).get(key, False)
+                if is_replacement:
+                    is_meter_striked = False
 
                 if is_red:
                     nf = Font(name="Tahoma", size=8.5, strike=bool(is_meter_striked), color="FFFF0000")
@@ -875,9 +1206,23 @@ class ExcelManager:
 
         cur_r = last_ap_row + 1
 
-        # 3. Эталонные стили и цвета колонок напрямую из строки данных шаблона (строка 6)
+        # 3. Эталонные стили и цвета колонок напрямую из строки данных шаблона (с гарантией strike=False для общих стилей)
         ref_row = 6 if ws.max_row >= 6 else (last_ap_row if last_ap_row > 0 else 1)
-        col_fonts = {c: copy(ws.cell(row=ref_row, column=c).font) for c in range(1, total_cols + 1)}
+        col_fonts = {}
+        for c in range(1, total_cols + 1):
+            f_orig = ws.cell(row=ref_row, column=c).font
+            if f_orig:
+                col_fonts[c] = Font(
+                    name=f_orig.name or "Tahoma",
+                    size=f_orig.size or 8.5,
+                    bold=bool(f_orig.bold),
+                    italic=bool(f_orig.italic),
+                    strike=False,
+                    color=f_orig.color
+                )
+            else:
+                col_fonts[c] = Font(name="Tahoma", size=8.5, strike=False)
+
         col_borders = {c: copy(ws.cell(row=ref_row, column=c).border) for c in range(1, total_cols + 1)}
         col_fills = {c: copy(ws.cell(row=ref_row, column=c).fill) for c in range(1, total_cols + 1)}
         col_num_fmts = {c: ws.cell(row=ref_row, column=c).number_format for c in range(1, total_cols + 1)}
@@ -951,36 +1296,61 @@ class ExcelManager:
 
                 cur_r += 1
 
-        # 4. Оформление и пересчет сумм в единственной итоговой строке 'Итого' (1:1 стили и цвета шаблона)
+        # 4. Оформление и пересчет сумм в единственной итоговой строке 'Итого' (100% форматирование оригинальной строки шаблона)
         tot_r = cur_r
-        ws.row_dimensions[tot_r].height = 15.0
+        ws.row_dimensions[tot_r].height = itogo_row_height if itogo_row_height else 15.0
 
         for c in range(1, total_cols + 1):
             cell = ws.cell(row=tot_r, column=c)
             cell.value = None
-            if col_fonts.get(c):
+            if c in itogo_fonts:
+                cell.font = copy(itogo_fonts[c])
+            elif col_fonts.get(c):
                 cell.font = copy(col_fonts[c])
-            if col_borders.get(c):
+
+            if c in itogo_borders:
+                cell.border = copy(itogo_borders[c])
+            elif col_borders.get(c):
                 cell.border = copy(col_borders[c])
-            if col_fills.get(c):
+
+            if c in itogo_fills:
+                cell.fill = copy(itogo_fills[c])
+            elif col_fills.get(c):
                 cell.fill = copy(col_fills[c])
-            if col_num_fmts.get(c):
+
+            if c in itogo_num_fmts:
+                cell.number_format = itogo_num_fmts[c]
+            elif col_num_fmts.get(c):
                 cell.number_format = col_num_fmts[c]
-            if c != name_col:
+
+            if c in itogo_alignments:
+                cell.alignment = copy(itogo_alignments[c])
+            elif c != name_col:
                 cell.alignment = align_right
+            else:
+                cell.alignment = align_left
 
         cell_tot_lbl = ws.cell(row=tot_r, column=name_col)
         cell_tot_lbl.value = "Итого"
-        if col_fonts.get(name_col):
+        if name_col in itogo_fonts:
+            cell_tot_lbl.font = copy(itogo_fonts[name_col])
+        elif col_fonts.get(name_col):
             cell_tot_lbl.font = copy(col_fonts[name_col])
-        cell_tot_lbl.alignment = align_left
 
         for m in meters:
+            cons_col = m['cols']['cons']
             sum_cons = round(sum(
-                float(ws.cell(row=ap['row'], column=m['cols']['cons']).value or 0.0)
+                float(ws.cell(row=ap['row'], column=cons_col).value or 0.0)
                 for ap in all_rows.values()
             ), 3)
-            ws.cell(row=tot_r, column=m['cols']['cons']).value = sum_cons
+            cell_tot_cons = ws.cell(row=tot_r, column=cons_col)
+            cell_tot_cons.value = sum_cons
+            if cons_col in itogo_fonts:
+                cell_tot_cons.font = copy(itogo_fonts[cons_col])
+            elif col_fonts.get(cons_col):
+                cell_tot_cons.font = copy(col_fonts[cons_col])
+            if cons_col in itogo_num_fmts:
+                cell_tot_cons.number_format = itogo_num_fmts[cons_col]
 
         # 5. Очистка устаревших объединенных ячеек и фантомных столбцов/строк
         for range_ in list(ws.merged_cells.ranges):
@@ -1032,7 +1402,12 @@ class ExcelManager:
             cell.border = Border()
             cell.fill = PatternFill(fill_type=None)
 
-        sig_text = getattr(self, 'template_sig_text', None) or 'Директор ООО "Южный город"  Бочарова В.М.               ____________________'
+        sig_text = self.build_signature_text(
+            getattr(self, 'template_sig_text', None),
+            save_path,
+            getattr(self, 'template_path', None),
+            getattr(self, 'arcus_path', None)
+        )
 
         sig_cell = ws.cell(row=sig_row, column=1)
         sig_cell.value = sig_text
@@ -1062,7 +1437,8 @@ class ExcelManager:
                 total_cols=total_cols,
                 sig_text=sig_text,
                 template_widths=getattr(self, 'template_column_widths', None),
-                template_apartments=getattr(self, 'template_apartments', None)
+                template_apartments=getattr(self, 'template_apartments', None),
+                file_path=save_path
             )
         except Exception as ex:
             pass

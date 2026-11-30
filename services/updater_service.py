@@ -1,11 +1,13 @@
 """
-services/updater_service.py
-Модуль удаленных обновлений WaterMetrics:
-- Поддержка Яндекс Облака (S3 / Serverless Manifest) и GitHub Releases (fallback).
-- Криптографическая проверка целостности файлов (SHA-256).
-- Генерация HWID для будущей системы лицензирования.
-- Асинхронное скачивание с индикацией прогресса.
-- Crash-Guard и безопасная установка на Windows.
+services/updater_service.py — Модуль удаленных обновлений WaterMetrics.
+Обеспечивает:
+1. Высокоскоростной опрос манифеста релизов в Яндекс Облаке S3 (без лимитов GitHub API).
+2. Резервную проверку релизов через GitHub Releases API при сбоях сети (Fallback).
+3. Нативный C++ стек сетевых запросов Qt (QNetworkAccessManager) с системными Windows Schannel SSL
+   (полностью исключает ошибку '[Errno 2] No such file or directory: base_library.zip' в PyInstaller).
+4. Криптографическую валидацию целостности архивов по хэшу SHA-256.
+5. Генерацию аппаратного ID (HWID) для лицензирования.
+6. Безопасную замену исполняемых файлов на Windows и накат патчей.
 """
 
 import os
@@ -13,211 +15,25 @@ import sys
 import json
 import re
 import hashlib
-import platform
-import uuid
 import tempfile
 import subprocess
-import urllib.request
-import urllib.error
-import urllib.parse
-import http.client
-import ssl
-import socket
-from typing import Optional, Tuple, List
+import time
+from typing import Optional, Tuple, List, Dict, Any, Callable
 from dataclasses import dataclass
 
-from PySide6.QtCore import QThread, Signal, QObject, QSettings, QEventLoop, QTimer, QUrl, QByteArray
+from PySide6.QtCore import QThread, Signal, QObject, QSettings, QUrl, QEventLoop, QTimer
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
-from config import (
-    APP_VERSION, DEFAULT_GITHUB_REPO, GITHUB_API_BASE,
-    UPDATE_MANIFEST_URL, LICENSE_API_URL, DATA_DIR
-)
 
-# Очистка устаревших путей PyInstaller _MEIPASS из sys.path и окружения
-if not getattr(sys, 'frozen', False):
-    os.environ.pop('_MEIPASS2', None)
-    os.environ.pop('_MEIPASS', None)
-sys.path = [p for p in sys.path if p and os.path.exists(p)]
-
-
-def fetch_json_via_qt(url: str, custom_headers: Optional[dict] = None, timeout_ms: int = 7000) -> Tuple[Optional[dict], Optional[str]]:
-    """
-    Выполняет HTTP GET запрос через нативный C++ стек Qt (QNetworkAccessManager).
-    Полностью изолирован от Python ssl / base_library.zip, поддерживает системные прокси Windows.
-    """
-    try:
-        mgr = QNetworkAccessManager()
-        req = QNetworkRequest(QUrl(url))
-        req.setRawHeader(b"User-Agent", f"WaterMetrics-App/{APP_VERSION}".encode("utf-8"))
-        req.setRawHeader(b"Accept", b"application/json")
-        req.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute, QNetworkRequest.RedirectPolicy.NoLessSafeRedirectPolicy)
-
-        if custom_headers:
-            for k, v in custom_headers.items():
-                req.setRawHeader(k.encode("utf-8"), str(v).encode("utf-8"))
-
-        loop = QEventLoop()
-        timer = QTimer()
-        timer.setSingleShot(True)
-        timer.timeout.connect(loop.quit)
-
-        reply = mgr.get(req)
-        reply.finished.connect(loop.quit)
-        timer.start(timeout_ms)
-        loop.exec()
-
-        if timer.isActive():
-            timer.stop()
-        else:
-            reply.abort()
-            reply.deleteLater()
-            return None, "Превышено время ожидания ответа сервера (Timeout)"
-
-        if reply.error() != QNetworkReply.NetworkError.NoError:
-            err_str = reply.errorString()
-            reply.deleteLater()
-            return None, err_str
-
-        data_bytes = reply.readAll().data()
-        reply.deleteLater()
-        json_data = json.loads(data_bytes.decode("utf-8"))
-        return json_data, None
-    except Exception as e:
-        return None, str(e)
-
-
-def download_file_via_qt(url: str, dest_path: str, progress_callback=None, cancel_checker=None, timeout_ms: int = 60000) -> Tuple[bool, Optional[str]]:
-    """
-    Скачивает файл через нативный C++ стек Qt с поддержкой индикации прогресса.
-    """
-    try:
-        mgr = QNetworkAccessManager()
-        req = QNetworkRequest(QUrl(url))
-        req.setRawHeader(b"User-Agent", f"WaterMetrics-App/{APP_VERSION}".encode("utf-8"))
-        req.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute, QNetworkRequest.RedirectPolicy.NoLessSafeRedirectPolicy)
-
-        loop = QEventLoop()
-        timer = QTimer()
-        timer.setSingleShot(True)
-        timer.timeout.connect(loop.quit)
-
-        reply = mgr.get(req)
-
-        with open(dest_path, "wb") as f:
-            def on_ready_read():
-                if cancel_checker and cancel_checker():
-                    reply.abort()
-                    return
-                f.write(reply.readAll().data())
-
-            def on_progress(recv, total):
-                if cancel_checker and cancel_checker():
-                    reply.abort()
-                    return
-                if progress_callback:
-                    progress_callback(recv, total)
-
-            reply.readyRead.connect(on_ready_read)
-            reply.downloadProgress.connect(on_progress)
-            reply.finished.connect(loop.quit)
-
-            timer.start(timeout_ms)
-            loop.exec()
-
-        if timer.isActive():
-            timer.stop()
-        else:
-            reply.abort()
-            reply.deleteLater()
-            if os.path.exists(dest_path):
-                os.remove(dest_path)
-            return False, "Превышено время ожидания загрузки (Timeout)"
-
-        if reply.error() != QNetworkReply.NetworkError.NoError:
-            err_str = reply.errorString()
-            reply.deleteLater()
-            if os.path.exists(dest_path):
-                os.remove(dest_path)
-            return False, err_str
-
-        reply.deleteLater()
-        return True, None
-    except Exception as e:
-        if os.path.exists(dest_path):
-            try:
-                os.remove(dest_path)
-            except Exception:
-                pass
-        return False, str(e)
-
-
-def get_ssl_context() -> Optional[ssl.SSLContext]:
-    """Создает надежный SSL-контекст с защитой от сбоев base_library.zip в PyInstaller."""
-    try:
-        return ssl.create_default_context()
-    except Exception:
-        pass
-    try:
-        return ssl._create_unverified_context()
-    except Exception:
-        return None
-
-
-def calculate_file_sha256(file_path: str) -> str:
-    """Вычисляет SHA-256 хэш локального файла."""
-    if not os.path.isfile(file_path):
-        return ""
-    sha256 = hashlib.sha256()
-    with open(file_path, "rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            sha256.update(chunk)
-    return sha256.hexdigest().lower()
-
-
-def verify_file_sha256(file_path: str, expected_hash: str) -> bool:
-    """Проверяет соответствие SHA-256 хэша файла эталону."""
-    if not expected_hash:
-        return True  # Если хэш не передан, проверка пропускается
-    actual = calculate_file_sha256(file_path)
-    return actual == expected_hash.strip().lower()
-
-
-def get_system_hwid() -> str:
-    """
-    Генерирует стабильный анонимизированный идентификатор оборудования (HWID)
-    для привязки лицензий (Windows).
-    """
-    components = []
-    # 1. UUID материнской платы / системы через WMIC / PowerShell (Windows)
-    if sys.platform == 'win32':
-        try:
-            cmd = "powershell -Command \"(Get-CimInstance -Class Win32_ComputerSystemProduct).UUID\""
-            out = subprocess.check_output(cmd, shell=True, text=True, timeout=2).strip()
-            if out:
-                components.append(out)
-        except Exception:
-            pass
-
-    # 2. Сетевой MAC + имя узла + архитектура
-    try:
-        node = str(uuid.getnode())
-        machine = platform.machine()
-        processor = platform.processor()
-        components.append(f"{node}_{machine}_{processor}")
-    except Exception:
-        pass
-
-    raw_id = "::".join(components) or f"fallback_{platform.node()}"
-    return hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:32].upper()
+from config import APP_VERSION, UPDATE_MANIFEST_URL, DEFAULT_GITHUB_REPO, GITHUB_API_BASE, DATA_DIR
 
 
 def parse_version(version_str: str) -> Tuple[int, ...]:
     """
-    Преобразует строку версии (например 'v2.6.0', '2.6.1-patch', 'v3.0') в кортеж чисел.
+    Преобразует строку версии (например 'v1.3.1', '1.3.2-patch', 'v2.0') в кортеж чисел.
     """
     if not version_str:
         return (0, 0, 0)
-    
+
     clean = version_str.strip().lstrip('vV')
     main_part = clean.split('-')[0].split('+')[0]
     tokens = re.findall(r'\d+', main_part)
@@ -232,18 +48,378 @@ def is_newer_version(current_ver: str, remote_ver: str) -> bool:
     """
     curr = parse_version(current_ver)
     rem = parse_version(remote_ver)
-    
+
     max_len = max(len(curr), len(rem), 3)
     curr_pad = curr + (0,) * (max_len - len(curr))
     rem_pad = rem + (0,) * (max_len - len(rem))
-    
+
     return rem_pad > curr_pad
+
+
+def calculate_file_sha256(filepath: str) -> str:
+    """Вычисляет SHA-256 хэш файла."""
+    if not os.path.isfile(filepath):
+        return ""
+    h = hashlib.sha256()
+    with open(filepath, "rb") as f:
+        while chunk := f.read(65536):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def verify_file_sha256(filepath: str, expected_sha256: str) -> bool:
+    """Сверяет SHA-256 хэш файла с ожидаемым."""
+    if not expected_sha256 or not str(expected_sha256).strip():
+        return True
+    actual = calculate_file_sha256(filepath)
+    return actual == expected_sha256.strip().lower()
+
+
+def get_system_hwid() -> str:
+    """Генерирует стабильный аппаратный идентификатор системы (HWID)."""
+    try:
+        if sys.platform == 'win32':
+            import winreg
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography") as key:
+                    guid, _ = winreg.QueryValueEx(key, "MachineGuid")
+                    if guid:
+                        return hashlib.sha256(guid.encode('utf-8')).hexdigest()[:32].upper()
+            except Exception:
+                pass
+        import uuid
+        node_id = str(uuid.getnode())
+        return hashlib.sha256(node_id.encode('utf-8')).hexdigest()[:32].upper()
+    except Exception:
+        return "WM-DEFAULT-HWID-0001"
+
+
+import ssl
+import http.client
+import urllib.parse
+
+
+def _get_direct_ssl_context() -> ssl.SSLContext:
+    """Создает неблокирующий прямой SSLContext без обращения к certifi / base_library.zip."""
+    try:
+        ctx = ssl._create_unverified_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    except Exception:
+        pass
+    try:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    except Exception:
+        return ssl.create_default_context()
+
+
+def fetch_json_via_http_client(
+    url: str,
+    headers: Optional[Dict[str, str]] = None,
+    timeout_ms: int = 10000,
+    max_redirects: int = 5
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """
+    Резервный HTTP GET запрос и парсинг JSON через чистый http.client.
+    """
+    curr_url = url
+    for _ in range(max_redirects):
+        try:
+            p = urllib.parse.urlparse(curr_url)
+            port = p.port or (443 if p.scheme == 'https' else 80)
+            ctx = _get_direct_ssl_context() if p.scheme == 'https' else None
+
+            timeout_sec = max(1.0, timeout_ms / 1000.0)
+            if p.scheme == 'https':
+                conn = http.client.HTTPSConnection(p.hostname, port, context=ctx, timeout=timeout_sec)
+            else:
+                conn = http.client.HTTPConnection(p.hostname, port, timeout=timeout_sec)
+
+            req_headers = {"User-Agent": f"WaterMetrics-App/{APP_VERSION}"}
+            if headers:
+                req_headers.update(headers)
+
+            path = p.path or '/'
+            if p.query:
+                path += '?' + p.query
+
+            conn.request("GET", path, headers=req_headers)
+            resp = conn.getresponse()
+
+            if resp.status in (301, 302, 303, 307, 308):
+                loc = resp.getheader("Location")
+                if loc:
+                    curr_url = urllib.parse.urljoin(curr_url, loc)
+                    conn.close()
+                    continue
+
+            if resp.status == 200:
+                body = resp.read().decode('utf-8', errors='replace')
+                conn.close()
+                try:
+                    return json.loads(body), None
+                except Exception as ex:
+                    return None, f"Ошибка парсинга ответа: {ex}"
+
+            err = f"HTTP {resp.status} {resp.reason}"
+            conn.close()
+            return None, err
+
+        except Exception as e:
+            return None, str(e)
+
+    return None, "Превышено максимальное количество редиректов"
+
+
+def download_file_via_http_client(
+    url: str,
+    dest_path: str,
+    progress_cb: Optional[Callable[[int, int, int], None]] = None,
+    cancel_chk: Optional[Callable[[], bool]] = None,
+    timeout_ms: int = 120000,
+    max_redirects: int = 5
+) -> Tuple[bool, Optional[str]]:
+    """
+    Резервное потоковое скачивание файла через http.client.
+    """
+    curr_url = url
+    for _ in range(max_redirects):
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(dest_path)), exist_ok=True)
+            p = urllib.parse.urlparse(curr_url)
+            port = p.port or (443 if p.scheme == 'https' else 80)
+            ctx = _get_direct_ssl_context() if p.scheme == 'https' else None
+
+            timeout_sec = max(10.0, timeout_ms / 1000.0)
+            if p.scheme == 'https':
+                conn = http.client.HTTPSConnection(p.hostname, port, context=ctx, timeout=timeout_sec)
+            else:
+                conn = http.client.HTTPConnection(p.hostname, port, timeout=timeout_sec)
+
+            req_headers = {"User-Agent": f"WaterMetrics-App/{APP_VERSION}"}
+            path = p.path or '/'
+            if p.query:
+                path += '?' + p.query
+
+            conn.request("GET", path, headers=req_headers)
+            resp = conn.getresponse()
+
+            if resp.status in (301, 302, 303, 307, 308):
+                loc = resp.getheader("Location")
+                if loc:
+                    curr_url = urllib.parse.urljoin(curr_url, loc)
+                    conn.close()
+                    continue
+
+            if resp.status == 200:
+                total_size = int(resp.getheader("Content-Length", 0))
+                downloaded = 0
+                chunk_size = 64 * 1024
+
+                with open(dest_path, "wb") as f:
+                    while True:
+                        if cancel_chk and cancel_chk():
+                            f.close()
+                            conn.close()
+                            if os.path.exists(dest_path):
+                                try: os.remove(dest_path)
+                                except Exception: pass
+                            return False, "Загрузка отменена пользователем"
+
+                        chunk = resp.read(chunk_size)
+                        if not chunk:
+                            break
+
+                        f.write(chunk)
+                        downloaded += len(chunk)
+
+                        pct = int((downloaded / total_size) * 100) if total_size > 0 else 0
+                        if progress_cb:
+                            progress_cb(pct, downloaded, total_size)
+
+                conn.close()
+                return True, None
+
+            err = f"HTTP {resp.status} {resp.reason}"
+            conn.close()
+            if os.path.exists(dest_path):
+                try: os.remove(dest_path)
+                except Exception: pass
+            return False, err
+
+        except Exception as e:
+            if os.path.exists(dest_path):
+                try: os.remove(dest_path)
+                except Exception: pass
+            return False, str(e)
+
+    return False, "Превышено максимальное количество редиректов"
+
+
+def fetch_json_via_qt(
+    url: str,
+    headers: Optional[Dict[str, str]] = None,
+    timeout_ms: int = 10000
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """
+    Выполняет нативный асинхронный HTTP/HTTPS запрос и парсинг JSON через Qt C++ (QNetworkAccessManager).
+    Использует системный криптопровайдер Windows Schannel, полностью минуя Python base_library.zip.
+    """
+    from PySide6.QtCore import QCoreApplication
+    if not QCoreApplication.instance():
+        # Fallback на чистый http.client если Qt-приложение не инициализировано
+        return fetch_json_via_http_client(url, headers=headers, timeout_ms=timeout_ms)
+
+    try:
+        manager = QNetworkAccessManager()
+        req = QNetworkRequest(QUrl(url))
+        req.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute, QNetworkRequest.RedirectPolicy.NoLessSafeRedirectPolicy)
+        req.setHeader(QNetworkRequest.KnownHeaders.UserAgentHeader, f"WaterMetrics-App/{APP_VERSION}")
+        if headers:
+            for k, v in headers.items():
+                req.setRawHeader(k.encode('utf-8'), v.encode('utf-8'))
+
+        reply = manager.get(req)
+        loop = QEventLoop()
+        timer = QTimer()
+        timer.setSingleShot(True)
+
+        timed_out = [False]
+
+        def on_timeout():
+            timed_out[0] = True
+            reply.abort()
+            loop.quit()
+
+        timer.timeout.connect(on_timeout)
+        reply.finished.connect(loop.quit)
+        timer.start(timeout_ms)
+        loop.exec()
+
+        if timed_out[0]:
+            reply.deleteLater()
+            return None, "Таймаут подключения к серверу обновлений"
+
+        if reply.error() != QNetworkReply.NetworkError.NoError:
+            err_msg = reply.errorString()
+            reply.deleteLater()
+            return None, err_msg
+
+        raw_data = reply.readAll().data()
+        reply.deleteLater()
+        try:
+            return json.loads(raw_data.decode('utf-8', errors='replace')), None
+        except Exception as ex:
+            return None, f"Ошибка парсинга JSON: {ex}"
+
+    except Exception as e:
+        return None, str(e)
+
+
+def download_file_via_qt(
+    url: str,
+    dest_path: str,
+    progress_cb: Optional[Callable[[int, int, int], None]] = None,
+    cancel_chk: Optional[Callable[[], bool]] = None,
+    timeout_ms: int = 120000
+) -> Tuple[bool, Optional[str]]:
+    """
+    Потоковое скачивание файла через нативный Qt C++ QNetworkAccessManager с отслеживанием прогресса.
+    """
+    from PySide6.QtCore import QCoreApplication
+    if not QCoreApplication.instance():
+        return download_file_via_http_client(url, dest_path, progress_cb, cancel_chk, timeout_ms)
+
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(dest_path)), exist_ok=True)
+        manager = QNetworkAccessManager()
+        req = QNetworkRequest(QUrl(url))
+        req.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute, QNetworkRequest.RedirectPolicy.NoLessSafeRedirectPolicy)
+        req.setHeader(QNetworkRequest.KnownHeaders.UserAgentHeader, f"WaterMetrics-App/{APP_VERSION}")
+
+        reply = manager.get(req)
+        loop = QEventLoop()
+        timer = QTimer()
+        timer.setSingleShot(True)
+
+        file_handle = open(dest_path, "wb")
+        cancelled = [False]
+        timed_out = [False]
+
+        def on_ready_read():
+            if cancel_chk and cancel_chk():
+                cancelled[0] = True
+                reply.abort()
+                return
+            chunk = reply.readAll().data()
+            if chunk:
+                file_handle.write(chunk)
+
+        def on_progress(bytes_received: int, bytes_total: int):
+            if cancel_chk and cancel_chk():
+                cancelled[0] = True
+                reply.abort()
+                return
+            pct = int((bytes_received / bytes_total) * 100) if bytes_total > 0 else 0
+            if progress_cb:
+                progress_cb(pct, bytes_received, bytes_total)
+
+        def on_timeout():
+            timed_out[0] = True
+            reply.abort()
+            loop.quit()
+
+        reply.readyRead.connect(on_ready_read)
+        reply.downloadProgress.connect(on_progress)
+        reply.finished.connect(loop.quit)
+        timer.timeout.connect(on_timeout)
+        timer.start(timeout_ms)
+
+        loop.exec()
+
+        # Дочитываем остаток буфера
+        chunk = reply.readAll().data()
+        if chunk:
+            file_handle.write(chunk)
+        file_handle.close()
+
+        if cancelled[0]:
+            if os.path.exists(dest_path):
+                try: os.remove(dest_path)
+                except Exception: pass
+            return False, "Загрузка отменена пользователем"
+
+        if timed_out[0]:
+            if os.path.exists(dest_path):
+                try: os.remove(dest_path)
+                except Exception: pass
+            return False, "Превышено время ожидания загрузки файла"
+
+        if reply.error() != QNetworkReply.NetworkError.NoError:
+            err_msg = reply.errorString()
+            reply.deleteLater()
+            if os.path.exists(dest_path):
+                try: os.remove(dest_path)
+                except Exception: pass
+            return False, err_msg
+
+        reply.deleteLater()
+        return True, None
+
+    except Exception as e:
+        if os.path.exists(dest_path):
+            try: os.remove(dest_path)
+            except Exception: pass
+        return False, str(e)
 
 
 class VersionManager:
     """
     Менеджер версий кодовой базы, безопасного отката и Crash-Guard системы.
-    Позволяет хранить прошлые версии и обновляться легкими патчами (1-2 МБ).
     """
     VERSIONS_DIR = os.path.join(DATA_DIR, "versions")
     MAX_STORED_VERSIONS = 3
@@ -272,7 +448,15 @@ class VersionManager:
     @classmethod
     def get_active_version(cls) -> str:
         settings = QSettings("WaterMetrics", "VersionControl")
-        return settings.value("ActiveVersion", APP_VERSION, type=str)
+        active = settings.value("ActiveVersion", APP_VERSION, type=str)
+        if not active:
+            return APP_VERSION
+        clean_v = active.lstrip("vV")
+        if clean_v != APP_VERSION.lstrip("vV"):
+            v_dir = os.path.join(cls.get_versions_dir(), f"v{clean_v}")
+            if not os.path.isdir(v_dir):
+                return APP_VERSION
+        return clean_v
 
     @classmethod
     def set_active_version(cls, version_str: str):
@@ -282,7 +466,7 @@ class VersionManager:
 
     @classmethod
     def install_patch(cls, zip_path: str, version_str: str) -> bool:
-        """Распаковывает легкий zip-патч в папку новой версии и активирует ее."""
+        """Распаковывает zip-патч в папку новой версии и активирует ее."""
         import zipfile
         import shutil
         try:
@@ -391,8 +575,7 @@ class VersionManager:
 
 
 @dataclass
-class ReleaseInfo:
-    """Универсальная модель метаданных релиза."""
+class GitHubReleaseInfo:
     tag_name: str
     version: str
     name: str
@@ -403,235 +586,201 @@ class ReleaseInfo:
     asset_download_url: Optional[str] = None
     asset_size: int = 0
     is_patch: bool = False
-    sha256: str = ""
-
-    @property
-    def download_url(self) -> Optional[str]:
-        return self.asset_download_url
+    sha256: Optional[str] = None
+    source: str = "yandex_s3"
 
 
-# Алиас для обратной совместимости
-GitHubReleaseInfo = ReleaseInfo
+ReleaseInfo = GitHubReleaseInfo
 
 
-class RemoteUpdateChecker(QThread):
+class GitHubUpdateChecker(QThread):
     """
     Асинхронный воркер проверки обновлений.
-    Поддерживает:
-    1. Яндекс Облако (S3-манифест version.json или Serverless API)
-    2. Fallback на GitHub Releases при отсутствии S3-манифеста
+    1. Приоритетно опрашивает манифест в Яндекс Облаке S3 (РФ).
+    2. При отсутствии связи выполняет Fallback на GitHub Releases API.
     """
-    update_available = Signal(object)      # ReleaseInfo
+    update_available = Signal(object)      # GitHubReleaseInfo
     already_latest = Signal(str)          # current_version
     check_failed = Signal(str)            # error_message
 
     def __init__(
         self,
-        manifest_url_or_repo: Optional[str] = None,
+        manifest_url: str = UPDATE_MANIFEST_URL,
         repo: str = DEFAULT_GITHUB_REPO,
         current_ver: str = APP_VERSION,
-        license_key: Optional[str] = None,
         parent: Optional[QObject] = None
     ):
         super().__init__(parent)
-        # Умный разбор аргументов для 100% обратной совместимости
-        if manifest_url_or_repo and (manifest_url_or_repo.startswith("http://") or manifest_url_or_repo.startswith("https://")):
-            self.manifest_url = manifest_url_or_repo
-            self.repo = (repo or DEFAULT_GITHUB_REPO).strip()
-        elif manifest_url_or_repo and "/" in manifest_url_or_repo and not manifest_url_or_repo.startswith("http"):
-            self.manifest_url = UPDATE_MANIFEST_URL
-            self.repo = manifest_url_or_repo.strip()
-        else:
-            self.manifest_url = UPDATE_MANIFEST_URL
-            self.repo = (repo or DEFAULT_GITHUB_REPO).strip()
-
-        self.current_ver = current_ver or APP_VERSION
-        self.license_key = license_key
+        self.manifest_url = manifest_url.strip() if manifest_url else UPDATE_MANIFEST_URL
+        self.repo = repo.strip() if repo else DEFAULT_GITHUB_REPO
+        self.current_ver = current_ver
         self._is_cancelled = False
 
     def cancel(self):
         self._is_cancelled = True
 
     def run(self):
-        # Очищаем sys.path от любых несуществующих путей перед сетевыми вызовами
-        sys.path = [p for p in sys.path if p and os.path.exists(p)]
-
-        s3_error_msg = ""
         try:
-            # ── 1. Пробуем проверить через Яндекс Облако (S3 / Serverless manifest) ──
+            # ─── 1. КАНАЛ ЯНДЕКС ОБЛАКО S3 (ОСНОВНОЙ) ───
+            s3_data, s3_err = None, None
             if self.manifest_url:
-                try:
-                    info = self._check_yandex_manifest()
-                    if info:
-                        if self._is_cancelled:
-                            return
-                        if is_newer_version(self.current_ver, info.version):
-                            self.update_available.emit(info)
-                        else:
-                            self.already_latest.emit(self.current_ver)
-                        return
-                except Exception as s3_err:
-                    s3_error_msg = str(s3_err)
-                    print(f"[Updater] S3-манифест не ответил ({s3_err}), пробуем GitHub...")
+                s3_data, s3_err = fetch_json_via_qt(self.manifest_url, timeout_ms=6000)
 
-            # ── 2. Fallback: GitHub Releases ──
-            if self.repo and "/" in self.repo:
-                try:
-                    info = self._check_github_releases()
-                    if self._is_cancelled:
-                        return
-                    if info and is_newer_version(self.current_ver, info.version):
-                        self.update_available.emit(info)
-                    elif info:
-                        self.already_latest.emit(self.current_ver)
-                    return
-                except Exception as gh_err:
-                    print(f"[Updater] GitHub fallback также не ответил: {gh_err}")
+            if self._is_cancelled:
+                return
 
-            if s3_error_msg:
-                self.check_failed.emit(f"Не удалось подключиться к серверу обновлений: {s3_error_msg}")
-            else:
-                self.check_failed.emit("Не настроен источник обновлений (манифест или репозиторий).")
+            if s3_data and isinstance(s3_data, dict) and "version" in s3_data:
+                remote_v = str(s3_data.get("version", "")).strip()
+                tag = f"v{remote_v}" if not remote_v.startswith("v") else remote_v
+                r_name = s3_data.get("release_name", f"WaterMetrics {tag}")
+                notes = s3_data.get("release_notes", s3_data.get("body", "Плановое обновление WaterMetrics."))
+                pub_at = s3_data.get("published_at", "")
+                dl_url = s3_data.get("download_url", "")
+                h_url = s3_data.get("html_url", f"https://github.com/{self.repo}/releases")
+                sha = s3_data.get("sha256", "")
+                a_name = s3_data.get("asset_name", os.path.basename(dl_url) if dl_url else f"WaterMetrics_{tag}.zip")
+                a_size = int(s3_data.get("size", 0))
+                is_patch = bool(s3_data.get("is_patch", dl_url.lower().endswith(".zip")))
 
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                self.check_failed.emit("Файл обновлений не найден (404).")
-            elif e.code == 403:
-                self.check_failed.emit("Доступ к серверу обновлений ограничен (403).")
-            else:
-                self.check_failed.emit(f"Ошибка сервера обновлений: HTTP {e.code}")
-        except urllib.error.URLError as e:
-            self.check_failed.emit(f"Не удалось подключиться к серверу обновлений: {e.reason}")
-        except Exception as e:
-            self.check_failed.emit(f"Ошибка при проверке обновлений: {str(e)}")
+                release_info = GitHubReleaseInfo(
+                    tag_name=tag,
+                    version=remote_v.lstrip("vV"),
+                    name=r_name,
+                    body=notes,
+                    published_at=pub_at,
+                    html_url=h_url,
+                    asset_name=a_name,
+                    asset_download_url=dl_url,
+                    asset_size=a_size,
+                    is_patch=is_patch,
+                    sha256=sha,
+                    source="yandex_s3"
+                )
 
-    def _check_yandex_manifest(self) -> Optional[ReleaseInfo]:
-        """Парсит легковесный JSON-манифест из Яндекс Облака."""
-        headers = {
-            "User-Agent": f"WaterMetrics-App/{self.current_ver}",
-            "Accept": "application/json"
-        }
-        if self.license_key:
-            headers["X-License-Key"] = self.license_key
-            headers["X-HWID"] = get_system_hwid()
+                if is_newer_version(self.current_ver, remote_v):
+                    self.update_available.emit(release_info)
+                else:
+                    self.already_latest.emit(self.current_ver)
+                return
 
-        # 1. Пробуем через нативный C++ стек Qt (QNetworkAccessManager)
-        data, err = fetch_json_via_qt(self.manifest_url, headers)
-        if not data:
-            # 2. Fallback на urllib
-            ctx = get_ssl_context()
-            req = urllib.request.Request(self.manifest_url, headers=headers)
-            with urllib.request.urlopen(req, timeout=5.0, context=ctx) as response:
-                data = json.loads(response.read().decode('utf-8'))
+            # ─── 2. РЕЗЕРВНЫЙ КАНАЛ GITHUB RELEASES API (FALLBACK) ───
+            if self._is_cancelled:
+                return
 
-        if not data:
-            return None
+            if not self.repo or "/" not in self.repo:
+                self.check_failed.emit(f"Не удалось подключиться к серверу обновлений (S3: {s3_err})")
+                return
 
-        remote_ver = str(data.get("version", "")).lstrip("vV")
-        if not remote_ver:
-            return None
+            gh_url = f"{GITHUB_API_BASE}/{self.repo}/releases/latest"
+            gh_data, gh_err = fetch_json_via_qt(
+                gh_url,
+                headers={"Accept": "application/vnd.github.v3+json"},
+                timeout_ms=8000
+            )
 
-        # Определяем подходящий URL для текущего окружения
-        is_frozen = getattr(sys, 'frozen', False)
-        download_url = data.get("download_url") or data.get("exe_url" if is_frozen else "patch_url", "")
-        asset_name = data.get("asset_name") or ("WaterMetrics_Update.exe" if is_frozen else "WaterMetrics_patch.zip")
-        is_patch = bool(data.get("is_patch", not is_frozen))
+            if self._is_cancelled:
+                return
 
-        return ReleaseInfo(
-            tag_name=f"v{remote_ver}",
-            version=remote_ver,
-            name=data.get("release_name", f"WaterMetrics v{remote_ver}"),
-            body=data.get("release_notes", data.get("body", "")),
-            published_at=data.get("published_at", ""),
-            html_url=data.get("html_url", ""),
-            asset_name=asset_name,
-            asset_download_url=download_url,
-            asset_size=data.get("size", 0),
-            is_patch=is_patch,
-            sha256=data.get("sha256", "")
-        )
+            if gh_data and isinstance(gh_data, dict) and "tag_name" in gh_data:
+                tag_name = gh_data.get("tag_name", "")
+                release_name = gh_data.get("name", tag_name)
+                body = gh_data.get("body", "")
+                published_at = gh_data.get("published_at", "")
+                html_url = gh_data.get("html_url", f"https://github.com/{self.repo}/releases")
+                assets = gh_data.get("assets", [])
 
-    def _check_github_releases(self) -> Optional[ReleaseInfo]:
-        """Fallback: чтение релизов через GitHub API."""
-        api_url = f"{GITHUB_API_BASE}/{self.repo}/releases/latest"
-        headers = {
-            "User-Agent": f"WaterMetrics-App/{self.current_ver}",
-            "Accept": "application/vnd.github.v3+json"
-        }
-        data, err = fetch_json_via_qt(api_url, headers)
-        if not data:
-            ctx = get_ssl_context()
-            req = urllib.request.Request(api_url, headers=headers)
-            with urllib.request.urlopen(req, timeout=7.0, context=ctx) as response:
-                data = json.loads(response.read().decode('utf-8'))
-
-        if not data:
-            return None
-
-        tag_name = data.get("tag_name", "")
-        release_name = data.get("name", tag_name)
-        body = data.get("body", "")
-        published_at = data.get("published_at", "")
-        html_url = data.get("html_url", f"https://github.com/{self.repo}/releases")
-        assets = data.get("assets", [])
-
-        chosen_asset_name = None
-        chosen_download_url = None
-        chosen_size = 0
-        is_patch = False
-        is_frozen = getattr(sys, 'frozen', False)
-
-        for asset in assets:
-            name = asset.get("name", "")
-            lower_name = name.lower()
-            if not is_frozen and lower_name.endswith(".zip") and ("patch" in lower_name or "update" in lower_name):
-                chosen_asset_name = name
-                chosen_download_url = asset.get("browser_download_url")
-                chosen_size = asset.get("size", 0)
-                is_patch = True
-                break
-            elif is_frozen and lower_name.endswith(".exe") and ("setup" in lower_name or "installer" in lower_name or "watermetrics" in lower_name):
-                chosen_asset_name = name
-                chosen_download_url = asset.get("browser_download_url")
-                chosen_size = asset.get("size", 0)
+                chosen_asset_name = None
+                chosen_download_url = None
+                chosen_size = 0
                 is_patch = False
-                break
 
-        if not chosen_download_url and assets:
-            chosen_asset_name = assets[0].get("name")
-            chosen_download_url = assets[0].get("browser_download_url")
-            chosen_size = assets[0].get("size", 0)
-            is_patch = str(chosen_asset_name).lower().endswith(".zip")
+                is_frozen = getattr(sys, 'frozen', False)
 
-        if not chosen_download_url:
-            chosen_download_url = data.get("zipball_url", "")
-            chosen_asset_name = f"WaterMetrics-{tag_name}.zip"
-            is_patch = True
+                if is_frozen:
+                    # Для standalone EXE: сначала инсталлятор/exe
+                    for asset in assets:
+                        name = asset.get("name", "")
+                        if "setup" in name.lower() and name.lower().endswith(".exe"):
+                            chosen_asset_name = name
+                            chosen_download_url = asset.get("browser_download_url")
+                            chosen_size = asset.get("size", 0)
+                            break
+                    if not chosen_download_url:
+                        for asset in assets:
+                            name = asset.get("name", "")
+                            if name.lower() == "watermetrics.exe":
+                                chosen_asset_name = name
+                                chosen_download_url = asset.get("browser_download_url")
+                                chosen_size = asset.get("size", 0)
+                                break
+                    if not chosen_download_url:
+                        for asset in assets:
+                            name = asset.get("name", "")
+                            if name.lower().endswith(".zip"):
+                                chosen_asset_name = name
+                                chosen_download_url = asset.get("browser_download_url")
+                                chosen_size = asset.get("size", 0)
+                                is_patch = True
+                                break
+                else:
+                    # В режиме скрипта Python: приоритет легковесному patch.zip
+                    for asset in assets:
+                        name = asset.get("name", "")
+                        if "patch" in name.lower() and name.lower().endswith(".zip"):
+                            chosen_asset_name = name
+                            chosen_download_url = asset.get("browser_download_url")
+                            chosen_size = asset.get("size", 0)
+                            is_patch = True
+                            break
+                    if not chosen_download_url:
+                        for asset in assets:
+                            name = asset.get("name", "")
+                            if name.lower().endswith(".zip"):
+                                chosen_asset_name = name
+                                chosen_download_url = asset.get("browser_download_url")
+                                chosen_size = asset.get("size", 0)
+                                is_patch = True
+                                break
 
-        version_str = tag_name.lstrip("vV")
+                if not chosen_download_url:
+                    chosen_download_url = gh_data.get("zipball_url") or f"https://github.com/{self.repo}/archive/refs/tags/{tag_name}.zip"
+                    chosen_asset_name = f"WaterMetrics_{tag_name}.zip"
+                    is_patch = True
 
-        return ReleaseInfo(
-            tag_name=tag_name,
-            version=version_str,
-            name=release_name,
-            body=body,
-            published_at=published_at,
-            html_url=html_url,
-            asset_name=chosen_asset_name,
-            asset_download_url=chosen_download_url,
-            asset_size=chosen_size,
-            is_patch=is_patch,
-            sha256=""
-        )
+                release_info = GitHubReleaseInfo(
+                    tag_name=tag_name,
+                    version=tag_name.lstrip('vV'),
+                    name=release_name,
+                    body=body,
+                    published_at=published_at,
+                    html_url=html_url,
+                    asset_name=chosen_asset_name,
+                    asset_download_url=chosen_download_url,
+                    asset_size=chosen_size,
+                    is_patch=is_patch,
+                    source="github"
+                )
+
+                if is_newer_version(self.current_ver, tag_name):
+                    self.update_available.emit(release_info)
+                else:
+                    self.already_latest.emit(self.current_ver)
+                return
+
+            # Оба канала недоступны
+            err_msg = s3_err or gh_err or "Не удалось связаться с серверами обновлений"
+            self.check_failed.emit(f"Не удалось подключиться к серверу обновлений: {err_msg}")
+
+        except Exception as e:
+            self.check_failed.emit(f"Ошибка проверки обновлений: {str(e)}")
 
 
-# Алиас для обратной совместимости
-GitHubUpdateChecker = RemoteUpdateChecker
+RemoteUpdateChecker = GitHubUpdateChecker
 
 
-class RemoteAssetDownloader(QThread):
+class GitHubAssetDownloader(QThread):
     """
-    Асинхронный воркер потокового скачивания файла обновления с проверкой SHA-256.
+    Асинхронный воркер потокового скачивания файла обновления с валидацией SHA-256.
     """
     progress = Signal(int, int, int)       # percent (0-100), bytes_downloaded, total_bytes
     finished = Signal(str)                 # local_temp_file_path
@@ -640,14 +789,14 @@ class RemoteAssetDownloader(QThread):
     def __init__(
         self,
         download_url: str,
-        filename: str = "WaterMetrics_update.exe",
-        expected_sha256: str = "",
+        filename: str = "WaterMetrics_update.zip",
+        expected_sha256: Optional[str] = None,
         parent: Optional[QObject] = None
     ):
         super().__init__(parent)
         self.download_url = download_url
         self.filename = filename
-        self.expected_sha256 = expected_sha256.strip().lower()
+        self.expected_sha256 = expected_sha256
         self._is_cancelled = False
 
     def cancel(self):
@@ -660,72 +809,42 @@ class RemoteAssetDownloader(QThread):
             os.makedirs(temp_dir, exist_ok=True)
             temp_file_path = os.path.join(temp_dir, self.filename)
 
-            def progress_cb(recv, total):
-                pct = int((recv / total) * 100) if total > 0 else 0
-                self.progress.emit(pct, recv, total)
+            def on_progress(pct: int, received: int, total: int):
+                self.progress.emit(pct, received, total)
 
-            def cancel_chk():
-                return self._is_cancelled
-
-            # 1. Пробуем скачать через нативный стек Qt C++ (быстро и без блокировок)
-            ok, err = download_file_via_qt(self.download_url, temp_file_path, progress_callback=progress_cb, cancel_checker=cancel_chk)
-
-            if not ok or not os.path.exists(temp_file_path):
-                if self._is_cancelled:
-                    return
-                # 2. Fallback на urllib
-                req = urllib.request.Request(
-                    self.download_url,
-                    headers={"User-Agent": f"WaterMetrics-App/{APP_VERSION}"}
-                )
-                ctx = get_ssl_context()
-                with urllib.request.urlopen(req, timeout=30.0, context=ctx) as response:
-                    total_size = int(response.headers.get("content-length", 0))
-                    downloaded = 0
-                    chunk_size = 64 * 1024  # 64 KB chunks
-
-                    with open(temp_file_path, "wb") as f:
-                        while True:
-                            if self._is_cancelled:
-                                f.close()
-                                if os.path.exists(temp_file_path):
-                                    os.remove(temp_file_path)
-                                return
-
-                            chunk = response.read(chunk_size)
-                            if not chunk:
-                                break
-
-                            f.write(chunk)
-                            downloaded += len(chunk)
-
-                            pct = int((downloaded / total_size) * 100) if total_size > 0 else 0
-                            self.progress.emit(pct, downloaded, total_size)
+            success, err_msg = download_file_via_qt(
+                url=self.download_url,
+                dest_path=temp_file_path,
+                progress_cb=on_progress,
+                cancel_chk=lambda: self._is_cancelled
+            )
 
             if self._is_cancelled:
                 return
 
-            # Проверка криптографической целостности (SHA-256)
-            if self.expected_sha256:
+            if not success:
+                self.failed.emit(f"Ошибка загрузки файла: {err_msg}")
+                return
+
+            # Валидация SHA-256
+            if self.expected_sha256 and str(self.expected_sha256).strip():
                 if not verify_file_sha256(temp_file_path, self.expected_sha256):
                     if os.path.exists(temp_file_path):
-                        os.remove(temp_file_path)
-                    self.failed.emit("Нарушена целостность файла обновления (не совпадает контрольная сумма SHA-256).")
+                        try: os.remove(temp_file_path)
+                        except Exception: pass
+                    self.failed.emit("Контрольная сумма SHA-256 не совпадает (файл поврежден при передаче)!")
                     return
 
             self.finished.emit(temp_file_path)
 
         except Exception as e:
             if temp_file_path and os.path.exists(temp_file_path):
-                try:
-                    os.remove(temp_file_path)
-                except Exception:
-                    pass
-            self.failed.emit(f"Ошибка загрузки: {str(e)}")
+                try: os.remove(temp_file_path)
+                except Exception: pass
+            self.failed.emit(f"Ошибка при сохранении обновления: {str(e)}")
 
 
-# Алиас для обратной совместимости
-GitHubAssetDownloader = RemoteAssetDownloader
+RemoteAssetDownloader = GitHubAssetDownloader
 
 
 class WindowsUpdateDeployer:
@@ -736,14 +855,30 @@ class WindowsUpdateDeployer:
     @staticmethod
     def apply_update(downloaded_file: str, version_str: str = "") -> bool:
         """
-        Применяет обновление (легкий zip-патч или полный бинарник/инсталлятор) и перезапускает программу.
+        Применяет обновление (zip-патч, инсталлятор Inno Setup или бинарник EXE).
         """
         try:
             is_frozen = getattr(sys, 'frozen', False)
             current_exe = sys.executable if is_frozen else os.path.abspath(sys.argv[0])
             current_pid = os.getpid()
 
-            # 1. ОБРАБОТКА ЛЕГКОГО ZIP-ПАТЧА (~1.5 МБ)
+            # Изолированное окружение без _MEIPASS / _MEIPASS2 для дочерних процессов
+            clean_env = os.environ.copy()
+            clean_env.pop('_MEIPASS2', None)
+            clean_env.pop('_MEIPASS', None)
+
+            # 1. ОБРАБОТКА ИНСТАЛЛЯТОРА (Inno Setup)
+            if "setup" in os.path.basename(downloaded_file).lower() or "install" in os.path.basename(downloaded_file).lower():
+                if sys.platform == 'win32':
+                    try:
+                        os.startfile(downloaded_file)
+                    except Exception:
+                        subprocess.Popen([downloaded_file], creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP, close_fds=True, env=clean_env)
+                else:
+                    subprocess.Popen([downloaded_file], env=clean_env)
+                return True
+
+            # 2. ОБРАБОТКА ZIP-ПАТЧА
             if downloaded_file.lower().endswith(".zip"):
                 ok = VersionManager.install_patch(downloaded_file, version_str or APP_VERSION)
                 if not ok:
@@ -764,36 +899,42 @@ class WindowsUpdateDeployer:
                             elif os.path.isfile(src_item):
                                 shutil.copy2(src_item, dst_item)
 
-                # Перезапуск программы с новой версией и чистым окружением (без _MEIPASS)
-                clean_env = dict(os.environ)
-                clean_env.pop('_MEIPASS', None)
-                clean_env.pop('_MEIPASS2', None)
                 if is_frozen:
-                    subprocess.Popen([current_exe], env=clean_env, close_fds=True)
+                    temp_dir = tempfile.gettempdir()
+                    bat_path = os.path.join(temp_dir, "watermetrics_restart.bat")
+                    bat_content = f"""@echo off
+chcp 65001 > nul
+set _MEIPASS2=
+set _MEIPASS=
+:wait_loop
+tasklist /FI "PID eq {current_pid}" 2>NUL | find /I "{current_pid}" >NUL
+if not errorlevel 1 (
+    timeout /t 1 /nobreak > nul
+    goto wait_loop
+)
+timeout /t 1 /nobreak > nul
+start "" "{current_exe}"
+del "%~f0" > nul 2>&1
+exit
+"""
+                    with open(bat_path, "w", encoding="utf-8") as f:
+                        f.write(bat_content)
+
+                    creation_flags = 0
+                    if sys.platform == 'win32':
+                        creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | 0x08000000
+
+                    subprocess.Popen(["cmd.exe", "/c", bat_path], creationflags=creation_flags, close_fds=True, env=clean_env)
                 else:
-                    subprocess.Popen([sys.executable, current_exe], env=clean_env, close_fds=True)
+                    subprocess.Popen([sys.executable, current_exe], close_fds=True, env=clean_env)
                 return True
 
-            # 2. Если скачан установочный exe (installer), запускаем его через ShellExecute (explorer.exe)
-            if "setup" in os.path.basename(downloaded_file).lower() or "install" in os.path.basename(downloaded_file).lower():
-                if sys.platform == 'win32':
-                    try:
-                        os.startfile(downloaded_file)
-                    except Exception:
-                        subprocess.Popen([downloaded_file], creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP, close_fds=True)
-                else:
-                    subprocess.Popen([downloaded_file])
-                return True
+            # 3. В РЕЖИМЕ ПРЯМОГО .EXE БИНАРНИКА (автономная замена через bat-скрипт)
+            if is_frozen and downloaded_file.lower().endswith(".exe"):
+                temp_dir = tempfile.gettempdir()
+                bat_path = os.path.join(temp_dir, "watermetrics_apply_update.bat")
 
-            if not is_frozen:
-                # В режиме исходного кода (Python)
-                return True
-
-            # 3. В режиме прямого .exe бинарника генерируем bat-скрипт замены
-            temp_dir = tempfile.gettempdir()
-            bat_path = os.path.join(temp_dir, "watermetrics_apply_update.bat")
-
-            bat_content = f"""@echo off
+                bat_content = f"""@echo off
 chcp 65001 > nul
 echo Ожидание завершения WaterMetrics (PID: {current_pid})...
 :wait_loop
@@ -814,15 +955,16 @@ del "{downloaded_file}" > nul 2>&1
 del "%~f0" > nul 2>&1
 exit
 """
-            with open(bat_path, "w", encoding="utf-8") as f:
-                f.write(bat_content)
+                with open(bat_path, "w", encoding="utf-8") as f:
+                    f.write(bat_content)
 
-            # Запускаем автономный bat-процесс без привязки к текущему
-            creation_flags = 0
-            if sys.platform == 'win32':
-                creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | 0x08000000  # CREATE_NO_WINDOW
+                creation_flags = 0
+                if sys.platform == 'win32':
+                    creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | 0x08000000
 
-            subprocess.Popen(["cmd.exe", "/c", bat_path], creationflags=creation_flags, close_fds=True)
+                subprocess.Popen(["cmd.exe", "/c", bat_path], creationflags=creation_flags, close_fds=True, env=clean_env)
+                return True
+
             return True
 
         except Exception as e:

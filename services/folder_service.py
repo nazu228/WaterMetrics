@@ -29,6 +29,12 @@ class FolderNavigationService:
     """Сервис умной маршрутизации и защиты файлов."""
 
     @classmethod
+    def detect_company_from_path(cls, *paths) -> Optional[str]:
+        """Определяет наименование управляющей компании/организации по структуре пути."""
+        from core.excel_parser import ExcelManager
+        return ExcelManager.detect_company_from_path(*paths)
+
+    @classmethod
     def clean_ordinals(cls, text: str) -> str:
         """Нормализует порядковые числительные (2-я, 2я, 3-я -> 2, 3)."""
         return re.sub(r'(\d+)[\-\_]?(?:я|ая|й|ий|ый|е|го)\b', r'\1', text, flags=re.IGNORECASE)
@@ -469,6 +475,7 @@ class FolderNavigationService:
         result = {
             "template_path": template_path,
             "root_dir": None,
+            "company_name": None,
             "current_month_dir": None,
             "current_month": None,
             "current_year": None,
@@ -511,6 +518,7 @@ class FolderNavigationService:
         root_dir = os.path.dirname(current_month_dir)
         result["current_month_dir"] = current_month_dir
         result["root_dir"] = root_dir
+        result["company_name"] = cls.detect_company_from_path(template_path)
 
         m, y = cls.extract_month_and_year_from_path(template_path)
         if not m:

@@ -2624,13 +2624,27 @@ class CompanionModeManager:
             return
 
         excel_manager = getattr(self.main_win, 'excel_manager', ExcelManager())
+        arc_path = self.win_files.arc_path
+        if not arc_path:
+            p_main = getattr(self.main_win, 'page_main', None)
+            if p_main and hasattr(p_main, 'drop_arc'):
+                arc_path = p_main.drop_arc.file_path
+
+        closed_list = getattr(self.main_win, 'closed_meters', [])
+        new_list = getattr(self.main_win, 'new_meters', [])
+        if not closed_list and arc_path and os.path.exists(arc_path):
+            det_closed, det_new = excel_manager.detect_replacements(tpl_path, arc_path)
+            if det_closed:
+                closed_list = det_closed
+                new_list = det_new
+
         apts_data = excel_manager.extract_apartments_and_meters(tpl_path)
 
         dlg = MeterReplacementDialog(
             None,
             apts_data,
-            getattr(self.main_win, 'closed_meters', []),
-            getattr(self.main_win, 'new_meters', [])
+            closed_list,
+            new_list
         )
         dlg.setWindowFlags(
             Qt.WindowType.FramelessWindowHint

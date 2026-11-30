@@ -437,38 +437,51 @@ class MainDashboardPage(QWidget):
         header_lay.addWidget(title)
         header_lay.addStretch()
 
-        self.btn_arcus_mode = QPushButton("🏛️ Режим Аркуса", objectName="ArcusModeButton")
-        self.btn_arcus_mode.setCheckable(True)
-        self.btn_arcus_mode.setMinimumHeight(34)
-        self.btn_arcus_mode.setToolTip("Мгновенное переключение в классический режим Аркус / Windows Classic (0% GPU)")
-        self.btn_arcus_mode.setChecked(ThemeManager.get_current_theme_name() == "Как дома")
-        self.btn_arcus_mode.toggled.connect(self._on_arcus_mode_toggled)
-        self.btn_arcus_mode.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self._prev_theme = ThemeManager.get_current_theme_name() if ThemeManager.get_current_theme_name() != "Как дома" else "Dark Tech Azure"
+        curr_theme = ThemeManager.get_current_theme_name()
+        accent = ThemeManager.get_current_accent_color()
+        is_light = curr_theme in ("Pearl Light", "Как дома")
 
-        self.btn_companion_mode = QPushButton("◨ Режим набивки", objectName="SecondaryButton")
-        self.btn_companion_mode.setMinimumHeight(34)
+        self.btn_companion_mode = QPushButton("Режим набивки", objectName="SecondaryButton")
+        self.btn_companion_mode.setIcon(get_svg_icon("side_dock", color="#0F172A" if is_light else "#CBD5E1"))
+        self.btn_companion_mode.setIconSize(QSize(16, 16))
+        self.btn_companion_mode.setFixedHeight(34)
         self.btn_companion_mode.setToolTip("Включить режим набивки / Ghost Side-Dock (F11 / Ctrl+D)")
         self.btn_companion_mode.clicked.connect(self._on_toggle_companion)
         self.btn_companion_mode.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
+        self.btn_arcus_mode = QPushButton("Режим Аркуса", objectName="ArcusModeButton")
+        arc_icon_col = "#FFFFFF" if curr_theme == "Как дома" else accent
+        self.btn_arcus_mode.setIcon(get_svg_icon("classic", color=arc_icon_col))
+        self.btn_arcus_mode.setIconSize(QSize(16, 16))
+        self.btn_arcus_mode.setCheckable(True)
+        self.btn_arcus_mode.setFixedHeight(34)
+        self.btn_arcus_mode.setToolTip("Мгновенное переключение в классический режим Аркус / Windows Classic (0% GPU)")
+        self.btn_arcus_mode.setChecked(curr_theme == "Как дома")
+        self.btn_arcus_mode.toggled.connect(self._on_arcus_mode_toggled)
+        self.btn_arcus_mode.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._prev_theme = curr_theme if curr_theme != "Как дома" else "Dark Tech Azure"
+
         self.btn_reset_grid = QPushButton("Сбросить сетку", objectName="SecondaryButton")
-        self.btn_reset_grid.setIcon(get_svg_icon("toggle"))
+        self.btn_reset_grid.setIcon(get_svg_icon("toggle", color="#0F172A" if is_light else "#CBD5E1"))
+        self.btn_reset_grid.setIconSize(QSize(16, 16))
+        self.btn_reset_grid.setFixedHeight(34)
         self.btn_reset_grid.setToolTip("Сбросить положение и размеры карточек по умолчанию")
         self.btn_reset_grid.clicked.connect(self._reset_grid)
         self.btn_reset_grid.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
-        self.btn_builder_mode = QPushButton("✏️ Режим конструктора", objectName="AccentButton")
+        self.btn_builder_mode = QPushButton("Режим конструктора", objectName="AccentButton")
+        self.btn_builder_mode.setIcon(get_svg_icon("edit", color=accent))
+        self.btn_builder_mode.setIconSize(QSize(16, 16))
         self.btn_builder_mode.setCheckable(True)
-        self.btn_builder_mode.setMinimumHeight(34)
+        self.btn_builder_mode.setFixedHeight(34)
         self.btn_builder_mode.setToolTip("Включить/выключить режим перетаскивания и изменения размеров карточек")
         self.btn_builder_mode.toggled.connect(self._on_builder_button_toggled)
         self.btn_builder_mode.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
-        header_lay.addWidget(self.btn_companion_mode)
-        header_lay.addWidget(self.btn_arcus_mode)
-        header_lay.addWidget(self.btn_reset_grid)
-        header_lay.addWidget(self.btn_builder_mode)
+        header_lay.addWidget(self.btn_companion_mode, 0, Qt.AlignmentFlag.AlignVCenter)
+        header_lay.addWidget(self.btn_arcus_mode, 0, Qt.AlignmentFlag.AlignVCenter)
+        header_lay.addWidget(self.btn_reset_grid, 0, Qt.AlignmentFlag.AlignVCenter)
+        header_lay.addWidget(self.btn_builder_mode, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.scroll_layout.addLayout(header_lay)
         self.kpi_container = self._build_kpi_bar()
@@ -484,11 +497,11 @@ class MainDashboardPage(QWidget):
 
         # 1. КАРТОЧКА ФАЙЛОВ
         self.card_files = ResizableMovableCard("CardFiles", self.canvas)
-        self.card_files.setMinimumSize(300, 180)
+        self.card_files.setMinimumSize(300, 200)
         self.cards.append(self.card_files)
 
         self.grid_files = QGridLayout(self.card_files)
-        self.grid_files.setContentsMargins(8, 8, 8, 8)
+        self.grid_files.setContentsMargins(10, 10, 10, 10)
         self.grid_files.setSpacing(6)
 
         # ─── Умная плашка навигации по месяцам и домам (встроена безшовно в карточку файлов) ───
@@ -590,27 +603,29 @@ class MainDashboardPage(QWidget):
         self.drop_arc.file_dropped.connect(self._on_arcus_selected)
 
         self.save_container = QWidget()
+        self.save_container.setFixedHeight(34)
+        self.save_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         save_layout = QHBoxLayout(self.save_container)
         save_layout.setContentsMargins(0, 0, 0, 0)
         save_layout.setSpacing(8)
 
         self.lbl_save = QLabel("Сохранить:", objectName="FieldLabel")
-        self.lbl_save.setFixedHeight(36)
+        self.lbl_save.setFixedHeight(34)
         self.lbl_save.setStyleSheet("font-size: 13.5px; font-weight: 600;")
         self.txt_save = QLineEdit()
         self.txt_save.setPlaceholderText("Путь к итоговому файлу...")
         self.txt_save.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.txt_save.setFixedHeight(36)
+        self.txt_save.setFixedHeight(34)
 
         self.btn_browse_save = QPushButton("Обзор", objectName="SecondaryButton")
         self.btn_browse_save.setIcon(get_svg_icon("folder"))
-        self.btn_browse_save.setFixedHeight(36)
+        self.btn_browse_save.setFixedHeight(34)
         self.btn_browse_save.setMinimumWidth(85)
         self.btn_browse_save.clicked.connect(self._browse_save_path)
 
         self.btn_repl = QPushButton("Замены ИПУ", objectName="AccentButton")
         self.btn_repl.setIcon(get_svg_icon("replace"))
-        self.btn_repl.setFixedHeight(36)
+        self.btn_repl.setFixedHeight(34)
         self.btn_repl.setMinimumWidth(125)
         self.btn_repl.setToolTip("Мастер замен счетчиков ИПУ")
         self.btn_repl.clicked.connect(self._open_replacement_master)
@@ -638,7 +653,7 @@ class MainDashboardPage(QWidget):
 
         self.btn_compact_repl = QPushButton("Замена", objectName="AccentButton")
         self.btn_compact_repl.setIcon(get_svg_icon("replace"))
-        self.btn_compact_repl.setMinimumHeight(32)
+        self.btn_compact_repl.setFixedHeight(30)
         self.btn_compact_repl.clicked.connect(self._open_replacement_master)
 
         ThemeManager.on_theme_changed.append(self._update_theme_assets)
@@ -714,7 +729,7 @@ class MainDashboardPage(QWidget):
         self.layout_hist.addWidget(self.table_hist, 1)
 
         self.layout_hist_btns = QHBoxLayout()
-        self.layout_hist_btns.setSpacing(6)
+        self.layout_hist_btns.setSpacing(4)
 
         self.btn_hist_open = QPushButton("Открыть", objectName="SecondaryButton")
         self.btn_hist_open.setIcon(get_svg_icon("folder"))
@@ -892,16 +907,27 @@ class MainDashboardPage(QWidget):
     def _update_theme_assets(self, theme_name: str = None, theme_data: dict = None):
         t_name = theme_name or ThemeManager.get_current_theme_name()
         accent = ThemeManager.get_current_accent_color()
+        is_light = t_name in ("Pearl Light", "Как дома")
         if hasattr(self, 'btn_arcus_mode'):
             self.btn_arcus_mode.blockSignals(True)
             self.btn_arcus_mode.setChecked(t_name == "Как дома")
             self.btn_arcus_mode.blockSignals(False)
+            arc_col = "#FFFFFF" if t_name == "Как дома" else accent
+            self.btn_arcus_mode.setIcon(get_svg_icon("classic", color=arc_col))
+        if hasattr(self, 'btn_companion_mode'):
+            self.btn_companion_mode.setIcon(get_svg_icon("side_dock", color="#0F172A" if is_light else "#CBD5E1"))
+        if hasattr(self, 'btn_reset_grid'):
+            self.btn_reset_grid.setIcon(get_svg_icon("toggle", color="#0F172A" if is_light else "#CBD5E1"))
+        if hasattr(self, 'btn_builder_mode'):
+            is_bld = self.btn_builder_mode.isChecked()
+            icon_key = "check_circle" if is_bld else "edit"
+            bld_col = "#FFFFFF" if is_bld else accent
+            self.btn_builder_mode.setIcon(get_svg_icon(icon_key, color=bld_col))
         if hasattr(self, 'btn_repl'):
             self.btn_repl.setIcon(get_svg_icon("replace", color=accent))
         if hasattr(self, 'btn_compact_repl'):
             self.btn_compact_repl.setIcon(get_svg_icon("replace", color=accent))
         if hasattr(self, 'lbl_smart_context'):
-            is_light = t_name in ("Pearl Light", "Как дома")
             c_txt = "#0A246A" if t_name == "Как дома" else ("#028090" if is_light else "#00F2FE")
             self.lbl_smart_context.setStyleSheet(f"font-size: 11px; font-weight: bold; color: {c_txt}; background: transparent;")
         self._update_file_linking_status()
@@ -917,6 +943,9 @@ class MainDashboardPage(QWidget):
     def _reflow_files_card(self, need_vertical: bool = False, lod: int = 3):
         while self.grid_files.count() > 0:
             self.grid_files.takeAt(0)
+
+        for r in range(self.grid_files.rowCount()):
+            self.grid_files.setRowStretch(r, 0)
 
         accent = ThemeManager.get_current_accent_color()
 
@@ -956,6 +985,8 @@ class MainDashboardPage(QWidget):
             self.grid_files.addWidget(self.btn_compact_arc, 0, 1)
             self.grid_files.addWidget(self.btn_compact_save, 1, 0)
             self.grid_files.addWidget(self.btn_compact_repl, 1, 1)
+            self.grid_files.setRowStretch(0, 1)
+            self.grid_files.setRowStretch(1, 1)
 
         elif lod == 2:
             # LOD 2: Compact Mode
@@ -983,6 +1014,8 @@ class MainDashboardPage(QWidget):
             self.grid_files.addWidget(self.btn_compact_arc, 0, 1)
             self.grid_files.addWidget(self.btn_compact_save, 1, 0)
             self.grid_files.addWidget(self.btn_compact_repl, 1, 1)
+            self.grid_files.setRowStretch(0, 1)
+            self.grid_files.setRowStretch(1, 1)
 
         else:
             # LOD 3: Full Detailed Mode
@@ -1003,12 +1036,13 @@ class MainDashboardPage(QWidget):
             if hasattr(self, 'smart_nav_frame'):
                 self.smart_nav_frame.setVisible(has_ctx)
 
-            self.grid_files.setContentsMargins(12, 12, 12, 12)
-            self.grid_files.setSpacing(8)
+            self.grid_files.setContentsMargins(10, 10, 10, 10)
+            self.grid_files.setSpacing(6)
 
             row = 0
-            if hasattr(self, 'smart_nav_frame'):
+            if hasattr(self, 'smart_nav_frame') and has_ctx:
                 self.grid_files.addWidget(self.smart_nav_frame, row, 0, 1, 2)
+                self.grid_files.setRowStretch(row, 0)
                 row += 1
 
             w = self.card_files.width()
@@ -1033,15 +1067,20 @@ class MainDashboardPage(QWidget):
 
             if need_vertical:
                 self.grid_files.addWidget(self.drop_tpl, row, 0, 1, 2)
+                self.grid_files.setRowStretch(row, 1)
                 row += 1
                 self.grid_files.addWidget(self.drop_arc, row, 0, 1, 2)
+                self.grid_files.setRowStretch(row, 1)
                 row += 1
                 self.grid_files.addWidget(self.save_container, row, 0, 1, 2)
+                self.grid_files.setRowStretch(row, 0)
             else:
                 self.grid_files.addWidget(self.drop_tpl, row, 0, 1, 1)
                 self.grid_files.addWidget(self.drop_arc, row, 1, 1, 1)
+                self.grid_files.setRowStretch(row, 1)
                 row += 1
                 self.grid_files.addWidget(self.save_container, row, 0, 1, 2)
+                self.grid_files.setRowStretch(row, 0)
 
     def _reflow_targets_card(self, need_vertical: bool = False, lod: int = 3):
         while self.grid_targets.count() > 0:
@@ -1082,8 +1121,8 @@ class MainDashboardPage(QWidget):
     def _reflow_hist_card(self, need_vertical: bool = False, lod: int = 3):
         w = self.card_hist.width()
 
-        if lod == 3 and w > 360:
-            self.lbl_hist_title.setText("История сгенерированных отчетов" if w > 420 else "История отчетов")
+        if lod == 3 and w >= 440:
+            self.lbl_hist_title.setText("История сгенерированных отчетов" if w > 480 else "История отчетов")
             self.lbl_hist_title.setToolTip("История сгенерированных отчетов")
             self.btn_hist_open.setText("Открыть")
             self.btn_hist_show_folder.setText("В папку")
@@ -1092,8 +1131,8 @@ class MainDashboardPage(QWidget):
             self.table_hist.horizontalHeader().setFixedHeight(28)
             self.table_hist.setColumnWidth(0, max(200, int(w * 0.45)))
             self.table_hist.setStyleSheet("")
-        elif lod == 2 or (260 <= w <= 360):
-            self.lbl_hist_title.setText("История отчетов" if w > 300 else "История")
+        elif lod >= 2 or (280 <= w < 440):
+            self.lbl_hist_title.setText("История отчетов" if w > 340 else "История")
             self.lbl_hist_title.setToolTip("История сгенерированных отчетов")
             self.btn_hist_open.setText("Открыть")
             self.btn_hist_show_folder.setText("Папка")
@@ -1101,7 +1140,7 @@ class MainDashboardPage(QWidget):
             self.btn_hist_clear_all.setText("Очистить")
             self.table_hist.setColumnWidth(0, max(140, int(w * 0.45)))
             self.table_hist.setStyleSheet("")
-        else:  # w < 260 (Icon-Only / Ultra-Compact)
+        else:  # w < 280 (Icon-Only / Ultra-Compact)
             self.lbl_hist_title.setText("История")
             self.lbl_hist_title.setToolTip("История сгенерированных отчетов")
 
@@ -1132,7 +1171,7 @@ class MainDashboardPage(QWidget):
 
     def apply_default_positions(self):
         cw = max(800, self.canvas.width())
-        ch = max(500, self.canvas.height())
+        ch = max(540, self.canvas.height())
         self.card_files.rel_rect = (0.02, 0.02, 0.96, 0.48)
         self.card_targets.rel_rect = (0.02, 0.52, 0.46, 0.46)
         self.card_hist.rel_rect = (0.50, 0.52, 0.48, 0.46)
@@ -1166,11 +1205,14 @@ class MainDashboardPage(QWidget):
         ToastNotification.show_toast(self, "Сетка карточек сброшена в исходное состояние", "SUCCESS")
 
     def _on_builder_button_toggled(self, enabled: bool):
+        accent = ThemeManager.get_current_accent_color()
         if enabled:
-            self.btn_builder_mode.setText("✅ Завершить редактирование")
+            self.btn_builder_mode.setText("Завершить")
+            self.btn_builder_mode.setIcon(get_svg_icon("check_circle", color="#020617"))
             self.btn_builder_mode.setObjectName("PrimaryButton")
         else:
-            self.btn_builder_mode.setText("✏️ Режим конструктора")
+            self.btn_builder_mode.setText("Режим конструктора")
+            self.btn_builder_mode.setIcon(get_svg_icon("edit", color=accent))
             self.btn_builder_mode.setObjectName("AccentButton")
         self.btn_builder_mode.style().unpolish(self.btn_builder_mode)
         self.btn_builder_mode.style().polish(self.btn_builder_mode)

@@ -150,7 +150,7 @@ class ExcelFormatValidator:
         return s
 
     @classmethod
-    def auto_fix_and_validate(cls, ws, total_cols=None, template_ws=None, sig_text=None, template_widths=None, template_apartments=None):
+    def auto_fix_and_validate(cls, ws, total_cols=None, template_ws=None, sig_text=None, template_widths=None, template_apartments=None, file_path=None):
         """
         Гарантированное авто-исправление всех параметров оформления и валидация.
         Возвращает отчет ValidationReport. Выделяет новые строки красным шрифтом.
@@ -369,6 +369,9 @@ class ExcelFormatValidator:
             sig_cell = ws.cell(row=actual_sig_r, column=1)
             if sig_text and str(sig_text).strip():
                 sig_cell.value = str(sig_text).strip()
+            elif file_path:
+                from core.excel_parser import ExcelManager
+                sig_cell.value = ExcelManager.build_signature_text(sig_cell.value, file_path)
             elif not sig_cell.value or 'директор' not in str(sig_cell.value).lower():
                 sig_cell.value = 'Директор ООО "Южный город"  Бочарова В.М.               ____________________'
             

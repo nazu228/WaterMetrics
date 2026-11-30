@@ -187,6 +187,15 @@ SVG_ICONS = {
         <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
         <path d="M12 7v6"/>
         <path d="M12 17h.01"/>
+    </svg>""",
+
+    "classic": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 21h18M3 10h18M5 10v11M9 10v11M15 10v11M19 10v11M12 2 2 7h20z"/>
+    </svg>""",
+
+    "side_dock": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect width="18" height="18" x="3" y="3" rx="2"/>
+        <path d="M15 3v18"/>
     </svg>"""
 }
 
@@ -326,9 +335,10 @@ QPushButton#TitlePaletteBtn {
     border-radius: 6px;
     color: #00F2FE;
     font-size: 12px;
-    font-weight: 700;
+    font-weight: 600;
     padding: 2px 10px;
     min-height: 22px;
+    qproperty-iconSize: 14px 14px;
 }
 QPushButton#TitlePaletteBtn:hover {
     background-color: rgba(0, 242, 254, 0.20);
@@ -339,11 +349,12 @@ QPushButton#ArcusModeButton {
     background-color: rgba(0, 242, 254, 0.08);
     border: 1px solid rgba(0, 242, 254, 0.35);
     border-radius: 8px;
-    padding: 5px 14px;
+    padding: 4px 12px;
     color: #00F2FE;
     font-weight: 700;
     font-size: 13px;
-    min-height: 30px;
+    min-height: 22px;
+    qproperty-iconSize: 16px 16px;
 }
 QPushButton#ArcusModeButton:hover {
     background-color: rgba(0, 242, 254, 0.20);
@@ -469,13 +480,13 @@ QComboBox QAbstractItemView {
 QPushButton#PrimaryButton {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #028090, stop:0.5 #00A896, stop:1 #00F2FE);
     color: #020617;
-    font-weight: 800;
-    font-size: 13.5px;
+    font-weight: 700;
+    font-size: 13px;
     border-radius: 8px;
-    padding: 8px 18px;
+    padding: 4px 14px;
     border: none;
-    min-height: 28px;
-    qproperty-iconSize: 18px 18px;
+    min-height: 22px;
+    qproperty-iconSize: 16px 16px;
 }
 QPushButton#PrimaryButton:hover {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #00A896, stop:1 #00F2FE);
@@ -488,9 +499,9 @@ QPushButton#SecondaryButton {
     font-weight: 600;
     font-size: 13px;
     border: 1px solid rgba(255, 255, 255, 0.20);
-    border-radius: 6px;
-    padding: 5px 12px;
-    min-height: 24px;
+    border-radius: 8px;
+    padding: 4px 8px;
+    min-height: 22px;
     qproperty-iconSize: 16px 16px;
 }
 QPushButton#SecondaryButton:hover {
@@ -506,9 +517,9 @@ QPushButton#AccentButton {
     font-size: 13px;
     border: 1px solid rgba(0, 242, 254, 0.40);
     border-top: 1px solid rgba(0, 242, 254, 0.7);
-    border-radius: 6px;
-    padding: 5px 14px;
-    min-height: 24px;
+    border-radius: 8px;
+    padding: 4px 8px;
+    min-height: 22px;
     qproperty-iconSize: 16px 16px;
 }
 QPushButton#AccentButton:hover {
@@ -523,9 +534,9 @@ QPushButton#DangerButton {
     font-weight: 600;
     font-size: 13px;
     border: 1px solid rgba(239, 68, 68, 0.35);
-    border-radius: 6px;
-    padding: 5px 12px;
-    min-height: 24px;
+    border-radius: 8px;
+    padding: 4px 8px;
+    min-height: 22px;
     qproperty-iconSize: 16px 16px;
 }
 QPushButton#DangerButton:hover { background-color: rgba(239, 68, 68, 0.35); border-color: #EF4444; color: #FFFFFF; }
@@ -847,23 +858,26 @@ QPushButton#TitlePaletteBtn {
     border-radius: 6px;
     color: #028090;
     font-size: 12px;
-    font-weight: 700;
+    font-weight: 600;
     padding: 2px 10px;
     min-height: 22px;
+    qproperty-iconSize: 14px 14px;
 }
 QPushButton#TitlePaletteBtn:hover {
     background-color: rgba(2, 128, 144, 0.18);
     border-color: #028090;
+    color: #0F172A;
 }
 QPushButton#ArcusModeButton {
     background-color: rgba(2, 128, 144, 0.08);
     border: 1px solid rgba(2, 128, 144, 0.35);
     border-radius: 8px;
-    padding: 5px 14px;
+    padding: 4px 12px;
     color: #028090;
     font-weight: 700;
     font-size: 13px;
-    min-height: 30px;
+    min-height: 22px;
+    qproperty-iconSize: 16px 16px;
 }
 QPushButton#ArcusModeButton:hover {
     background-color: rgba(2, 128, 144, 0.18);
@@ -995,13 +1009,13 @@ QComboBox QAbstractItemView {
 QPushButton#PrimaryButton {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #028090, stop:1 #00A896);
     color: #FFFFFF;
-    font-weight: 800;
-    font-size: 13.5px;
+    font-weight: 700;
+    font-size: 13px;
     border-radius: 8px;
-    padding: 8px 18px;
+    padding: 4px 14px;
     border: none;
-    min-height: 28px;
-    qproperty-iconSize: 18px 18px;
+    min-height: 22px;
+    qproperty-iconSize: 16px 16px;
 }
 QPushButton#PrimaryButton:hover {
     background: #00A896;
@@ -1013,9 +1027,9 @@ QPushButton#SecondaryButton {
     font-weight: 600;
     font-size: 13px;
     border: 1px solid #CBD5E1;
-    border-radius: 6px;
-    padding: 5px 12px;
-    min-height: 24px;
+    border-radius: 8px;
+    padding: 4px 8px;
+    min-height: 22px;
     qproperty-iconSize: 16px 16px;
 }
 QPushButton#SecondaryButton:hover {
@@ -1030,9 +1044,9 @@ QPushButton#AccentButton {
     font-weight: 700;
     font-size: 13px;
     border: 1px solid rgba(2, 128, 144, 0.40);
-    border-radius: 6px;
-    padding: 5px 14px;
-    min-height: 24px;
+    border-radius: 8px;
+    padding: 4px 8px;
+    min-height: 22px;
     qproperty-iconSize: 16px 16px;
 }
 QPushButton#AccentButton:hover {
@@ -1047,9 +1061,9 @@ QPushButton#DangerButton {
     font-weight: 600;
     font-size: 13px;
     border: 1px solid rgba(239, 68, 68, 0.35);
-    border-radius: 6px;
-    padding: 5px 12px;
-    min-height: 24px;
+    border-radius: 8px;
+    padding: 4px 8px;
+    min-height: 22px;
     qproperty-iconSize: 16px 16px;
 }
 QPushButton#DangerButton:hover {
@@ -1598,9 +1612,10 @@ QPushButton#TitlePaletteBtn {
     border-radius: 4px;
     color: #FFFFFF;
     font-size: 12px;
-    font-weight: 700;
+    font-weight: 600;
     padding: 2px 10px;
     min-height: 22px;
+    qproperty-iconSize: 14px 14px;
 }
 QPushButton#TitlePaletteBtn:hover {
     background-color: rgba(255, 255, 255, 0.30);
@@ -1613,8 +1628,9 @@ QPushButton#ArcusModeButton {
     font-size: 13px;
     border: 1px solid #000000;
     border-radius: 4px;
-    padding: 5px 14px;
-    min-height: 30px;
+    padding: 4px 12px;
+    min-height: 22px;
+    qproperty-iconSize: 16px 16px;
 }
 QPushButton#ArcusModeButton:hover {
     background-color: #163988;
@@ -1670,12 +1686,12 @@ QLineEdit {
     background-color: #FFFFFF;
     border: 1.5px solid #7F9DB9;
     border-radius: 4px;
-    padding: 6px 10px;
+    padding: 4px 8px;
     color: #000000;
-    font-size: 13.5px;
+    font-size: 13px;
     selection-background-color: #0A246A;
     selection-color: #FFFFFF;
-    min-height: 24px;
+    min-height: 20px;
 }
 QLineEdit[invalid="true"] {
     border: 1.5px solid #CC0000 !important;
@@ -1690,13 +1706,13 @@ QComboBox {
     background-color: #FFFFFF;
     border: 1.5px solid #7F9DB9;
     border-radius: 4px;
-    padding: 6px 10px;
+    padding: 4px 8px;
     color: #000000;
     font-size: 13px;
     font-weight: 600;
     selection-background-color: #0A246A;
     selection-color: #FFFFFF;
-    min-height: 22px;
+    min-height: 20px;
 }
 QComboBox:focus, QComboBox:on {
     border: 1.5px solid #0A246A;
@@ -1733,12 +1749,13 @@ QComboBox QAbstractItemView {
 QPushButton#PrimaryButton {
     background-color: #0A246A;
     color: #FFFFFF;
-    font-weight: 800;
-    font-size: 13.5px;
+    font-weight: 700;
+    font-size: 13px;
     border-radius: 4px;
-    padding: 7px 18px;
+    padding: 4px 14px;
     border: 1px solid #000000;
-    min-height: 26px;
+    min-height: 22px;
+    qproperty-iconSize: 16px 16px;
 }
 QPushButton#PrimaryButton:hover {
     background-color: #163988;
@@ -1755,8 +1772,9 @@ QPushButton#SecondaryButton {
     font-size: 13px;
     border: 1px solid #94A3B8;
     border-radius: 4px;
-    padding: 5px 12px;
-    min-height: 24px;
+    padding: 4px 8px;
+    min-height: 22px;
+    qproperty-iconSize: 16px 16px;
 }
 QPushButton#SecondaryButton:hover {
     background-color: #CBD5E1;
@@ -1771,8 +1789,9 @@ QPushButton#AccentButton {
     font-size: 13px;
     border: 1px solid #003D7A;
     border-radius: 4px;
-    padding: 6px 14px;
-    min-height: 24px;
+    padding: 4px 8px;
+    min-height: 22px;
+    qproperty-iconSize: 16px 16px;
 }
 QPushButton#AccentButton:hover {
     background-color: #0068B4;
@@ -1791,8 +1810,9 @@ QPushButton#DangerButton {
     font-size: 13px;
     border: 1px solid #F87171;
     border-radius: 4px;
-    padding: 5px 12px;
-    min-height: 24px;
+    padding: 4px 8px;
+    min-height: 22px;
+    qproperty-iconSize: 16px 16px;
 }
 QPushButton#DangerButton:hover {
     background-color: #FECACA;
@@ -1935,9 +1955,10 @@ QProgressBar::chunk {
 
 /* ─── Защита от переполнения / наслаивания ─── */
 QLabel {
-    qproperty-wordWrap: true;
+    qproperty-wordWrap: false;
 }
-QLabel#PageTitle {
+QLabel#PageTitle, QLabel#SectionTitle, QLabel#FieldLabel, QLabel#DropZoneTitle, QLabel#DropZoneStatus {
+    qproperty-wordWrap: false;
     min-width: 0px;
 }
 QFrame#SidebarPanel {

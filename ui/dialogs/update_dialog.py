@@ -182,11 +182,9 @@ class UpdateDialog(QDialog):
         btn_box = QHBoxLayout()
         btn_box.setSpacing(10)
 
-        has_link = bool(self.release_info.html_url)
-        self.btn_gh = QPushButton("Подробнее о релизе", objectName="SecondaryButton")
-        self.btn_gh.setIcon(get_svg_icon("info" if "github" not in self.release_info.html_url.lower() else "github"))
+        self.btn_gh = QPushButton("Открыть на GitHub", objectName="SecondaryButton")
+        self.btn_gh.setIcon(get_svg_icon("github"))
         self.btn_gh.setMinimumHeight(36)
-        self.btn_gh.setVisible(has_link)
         self.btn_gh.clicked.connect(self._open_github_page)
 
         self.btn_install = QPushButton("⚡ Скачать и установить", objectName="PrimaryButton")
@@ -198,8 +196,7 @@ class UpdateDialog(QDialog):
         self.btn_later.setMinimumHeight(36)
         self.btn_later.clicked.connect(self.reject)
 
-        if has_link:
-            btn_box.addWidget(self.btn_gh)
+        btn_box.addWidget(self.btn_gh)
         btn_box.addStretch()
         btn_box.addWidget(self.btn_later)
         btn_box.addWidget(self.btn_install)
@@ -243,7 +240,7 @@ class UpdateDialog(QDialog):
         download_url = self.release_info.asset_download_url
         if not download_url:
             # Если прямой бинарный ассет отсутствует, открываем страницу релиза
-            ToastNotification.show_toast(self, "Прямой файл установки не найден. Открываем информацию...", "INFO")
+            ToastNotification.show_toast(self, "Прямой файл установки не найден. Открываем GitHub...", "INFO")
             self._open_github_page()
             self.accept()
             return
@@ -253,12 +250,12 @@ class UpdateDialog(QDialog):
         self.progress_container.setVisible(True)
         self.lbl_progress_status.setText("Подключение к серверу загрузки...")
 
-        filename = self.release_info.asset_name or f"WaterMetrics_v{self.release_info.version}.exe"
-        sha256 = getattr(self.release_info, 'sha256', '')
+        filename = self.release_info.asset_name or f"WaterMetrics_v{self.release_info.version}.zip"
+        expected_sha = getattr(self.release_info, 'sha256', None)
         self.downloader = GitHubAssetDownloader(
             download_url=download_url,
             filename=filename,
-            expected_sha256=sha256,
+            expected_sha256=expected_sha,
             parent=self
         )
         self.downloader.progress.connect(self._on_download_progress)
@@ -287,7 +284,13 @@ class UpdateDialog(QDialog):
             is_frozen = getattr(sys, 'frozen', False)
             if is_frozen:
                 ToastNotification.show_toast(self.parent() or self, "Перезапуск для применения обновления...", "SUCCESS")
-                QTimer.singleShot(1000, QApplication.quit)
+                if hasattr(self, 'downloader') and self.downloader:
+                    try:
+                        self.downloader.cancel()
+                        self.downloader.wait(200)
+                    except Exception:
+                        pass
+                QTimer.singleShot(600, lambda: os._exit(0))
             else:
                 ToastNotification.show_toast(self.parent() or self, f"Обновление v{self.release_info.version} успешно установлено!", "SUCCESS")
                 self.accept()
