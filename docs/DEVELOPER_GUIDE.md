@@ -165,7 +165,7 @@ python main.py
 ### 5.3. Коммит и отправка
 
 ```powershell
-git add <файлы>
+git add FILE1.py FILE2.py
 git commit -m "fix(ui): исправлено поведение панели"
 git push
 ```
@@ -192,7 +192,7 @@ chore(release): версия 1.4.2
 ```powershell
 git switch -c fix-scroll-state
 # ... правки ...
-git add <файлы>
+git add FILE1.py FILE2.py
 git commit -m "fix(ui): исправлено состояние скролла"
 git push -u origin fix-scroll-state
 gh pr create --fill
@@ -249,10 +249,10 @@ def test_app_version_is_1_4_2(self):
 - Что изменилось.
 ```
 
-Проверь, что старых версий не осталось:
+Проверь, что в коде и установщике не осталось старой версии (в `CHANGELOG.md` старые версии остаются как история):
 
 ```powershell
-git grep -n "1\.4\.1"
+git grep -n "1\.4\.1" -- config.py main.py installer/setup_script.iss test_updater_and_onboarding.py
 ```
 
 ### 6.2. Коммит, тег, релиз
@@ -273,9 +273,11 @@ git push origin v1.4.2
 
 ```powershell
 gh run list -L 3
-gh run watch <RUN_ID> --exit-status
+gh run watch RUN_ID --exit-status
 gh release view v1.4.2
 ```
+
+`RUN_ID` — номер запуска из первой колонки `gh run list` (например, `46439040698`).
 
 GitHub Actions автоматически:
 
@@ -298,7 +300,7 @@ WaterMetrics_v1.4.2_patch.zip
 Посмотреть ошибку:
 
 ```powershell
-gh run view <RUN_ID> --log-failed
+gh run view RUN_ID --log-failed
 ```
 
 Если релиз/тег уже создан и нужно перевыпустить:
@@ -357,7 +359,7 @@ Copy-Item "$HOME\.watermetrics\settings.json" "$HOME\Desktop\watermetrics-settin
 | `git push` отклонён | `git pull --rebase origin main`, разреши конфликты, `git push` |
 | Тег уже существует | Удали локальный и удалённый тег, создай заново |
 | Релиз не появился | Проверь, что запушен тег `vX.Y.Z`, а не только `main` |
-| CI упал на PyInstaller | `gh run view <RUN_ID> --log-failed`; проверь импорты и `requirements.txt` |
+| CI упал на PyInstaller | `gh run view RUN_ID --log-failed`; проверь импорты и `requirements.txt` |
 | Inno Setup не найден локально | Это не ошибка: установщик собирает CI |
 | PowerShell не активирует venv | `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` |
 | GitHub API отвечает 403 | Проверь `gh auth status`; авторизованные запросы имеют больший лимит |
